@@ -1,0 +1,1158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gulp AR desk pit</title>
+<meta name="claude:search" content="Gulp is a small browser game where a living pit opens in a desk and swallows the things on it. Drag to steer the pit under dice, mugs and books, and it grows as it eats. It runs as a 3D desktop preview and as WebXR augmented reality on Android Chrome or a Quest headset. Dark scene with a pink fleshy mouth ringed by blinking eyes.">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600&amp;family=Rubik+Wet+Paint&amp;display=swap" rel="stylesheet">
+<style>
+:root{ /* layout: full-bleed 3D canvas, HUD pinned top, hint pill bottom-centre. One dark world, single theme by choice. */
+  --bg:#120d0b; --panel:rgba(26,14,17,.74); --ink:#f6ece4; --dim:#c4aca3; --flesh:#ff5d8f; --glow:#49f2d0; --line:rgba(255,255,255,.16);
+  --display:"Rubik Wet Paint","Rubik",system-ui,sans-serif; --body:"Rubik",system-ui,-apple-system,"Segoe UI",sans-serif;
+  color-scheme:dark }
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:400 15px/1.4 var(--body);overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+button{font:600 14px/1 var(--body);color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:999px;min-height:44px;padding:0 16px;cursor:pointer;pointer-events:auto;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+button:hover{border-color:rgba(255,255,255,.4)}
+button:focus-visible{outline:2px solid var(--glow);outline-offset:2px}
+button[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+#vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 46%,transparent 42%,rgba(8,4,3,.78) 100%)}
+body.ar #vig{display:none}
+</style>
+<canvas id="c"></canvas>
+<div id="vig"></div>
+
+<style>
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:16px;box-sizing:border-box;pointer-events:none}
+#top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+#brand{display:flex;flex-direction:column;gap:2px;text-shadow:0 2px 10px rgba(0,0,0,.7)}
+#brand b{font:400 34px/1 var(--display);color:var(--flesh);letter-spacing:.02em}
+#stats{color:var(--dim);font-size:13.5px;font-variant-numeric:tabular-nums}
+#btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+#bAR{background:var(--flesh);color:#22060f;border-color:transparent}
+#bottom{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+#hint{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:10px 18px;font-weight:600;max-width:min(92vw,460px);transition:opacity .35s;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+#hint:empty{opacity:0}
+#note{color:var(--dim);font-size:12.5px;max-width:min(92vw,520px);text-shadow:0 1px 6px rgba(0,0,0,.8)}
+</style>
+<div id="ui">
+  <div id="top">
+    <div id="brand"><b>GULP</b><span id="stats">Nothing eaten yet</span></div>
+    <div id="btns">
+      <button id="bAR" type="button" hidden>Start AR</button>
+      <button id="bFeed" type="button">Drop more things</button>
+      <button id="bSound" type="button" aria-pressed="true">Sound on</button>
+      <button id="bReset" type="button">Reset</button>
+    </div>
+  </div>
+  <div id="bottom">
+    <div id="hint" role="status"></div>
+    <div id="note"></div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+'use strict';
+
+// =====================================================================
+// CFG — every tunable lives here. Distances are metres, times seconds.
+// =====================================================================
+const CFG = {
+  hole: {
+    startRadius: 0.035,     // radius of the pit when it first opens
+    maxRadius: 0.16,        // fully grown
+    growPerFit: 0.10,       // radius gained per metre of swallowed object size
+    fitFactor: 0.95,        // an object fits when its size <= radius * this
+    moveSpeed: 0.6,         // steering speed (m/s)
+    roamRadius: 0.8,        // how far the pit may travel from where it opened
+    depthMin: 0.28,         // throat depth = depthMin + depthPerRadius * radius
+    depthPerRadius: 4.0,
+    spring: 140,            // jelly spring on the radius (higher = stiffer)
+    damping: 13
+  },
+  pull: {
+    strength: 3.4,          // suction acceleration at the rim (m/s^2)
+    rangeRadii: 3.2,        // reach, in pit radii
+    swirl: 0.3,             // sideways share of the pull, makes things spiral in
+    wakeAccel: 0.45,        // pull needed to start a resting object sliding
+    bigObjectFactor: 0.3    // pull on things that are still too big to swallow
+  },
+  breath: { period: 3.4, inhaleFrac: 0.7, exhalePull: 0.25, inhalePull: 1.35 },
+  physics: { gravity: 9.8, friction: 6, rollFriction: 1.2, bounce: 0.28, step: 1 / 120 },
+  waves: { small: 7, stretch: 2, ringMin: 0.11, ringWidth: 0.22, dropHeight: 0.22, stagger: 0.12, maxBodies: 30 },
+  burp: { every: 6, impulse: 0.9 },
+  eyes: { count: 6 },
+  camera: { fov: 50, dist: 0.6, polar: 0.92, azimuth: 0.6, minDist: 0.3, maxDist: 2.4 },
+  colors: {
+    background: '#120d0b',
+    flesh: '#b01e52', fleshDeep: '#3d0619', glow: '#49f2d0',
+    iris: ['#f2b632', '#49f2d0', '#d6f24a']
+  },
+  audio: { volume: 0.5 }
+};
+
+const $ = id => document.getElementById(id);
+const hintEl = $('hint'), noteEl = $('note'), statsEl = $('stats');
+
+if (!window.THREE) {
+  hintEl.textContent = 'Three.js did not load. Check your connection and reload.';
+  return;
+}
+const T = THREE;
+const C = hex => new T.Color(hex).convertSRGBToLinear();
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const Z_AXIS = new T.Vector3(0, 0, 1);
+
+// ---------------------------------------------------------------------
+// Renderer, scene, camera, lights
+// ---------------------------------------------------------------------
+const canvas = $('c');
+let renderer;
+try {
+  renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+} catch (e) {
+  hintEl.textContent = 'This browser could not start WebGL, so the game cannot draw.';
+  return;
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputEncoding = T.sRGBEncoding;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+
+const scene = new T.Scene();
+const bgColor = new T.Color(CFG.colors.background);        // clear colour is written as-is
+const fog = new T.Fog(C(CFG.colors.background), 2.0, 6.0); // fog is blended in linear space
+scene.background = bgColor;
+scene.fog = fog;
+
+const camera = new T.PerspectiveCamera(CFG.camera.fov, 1, 0.01, 40);
+const orbit = { az: CFG.camera.azimuth, pol: CFG.camera.polar, dist: CFG.camera.dist, target: new T.Vector3(0, 0.02, 0) };
+
+scene.add(new T.HemisphereLight(0xfff1e0, 0x2a1c22, 0.8));
+
+// Everything that sits on the desk lives in `world`. In the preview it stays
+// at the origin; in AR it is moved to the spot you tap, so y = 0 is always the desk.
+const world = new T.Group();
+scene.add(world);
+
+const sun = new T.DirectionalLight(0xfff4e6, 1.0);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -0.75; sun.shadow.camera.right = 0.75;
+sun.shadow.camera.top = 0.75; sun.shadow.camera.bottom = -0.75;
+sun.shadow.camera.near = 0.1; sun.shadow.camera.far = 3;
+sun.shadow.bias = -0.0006;
+sun.shadow.normalBias = 0.002;
+world.add(sun, sun.target);
+const sunDirWorld = new T.Vector3(0.35, 1.0, 0.25).normalize();
+
+// ---------------------------------------------------------------------
+// The desk surface, with a round hole cut out of it in the shader
+// ---------------------------------------------------------------------
+const uHole = { value: new T.Vector3(0, 0, 0) };   // world x, world z, radius
+
+function punchHole(mat) {
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uHole = uHole;
+    sh.vertexShader = sh.vertexShader
+      .replace('void main() {', 'varying vec3 vHoleW;\nvoid main() {')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvHoleW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('void main() {', 'uniform vec3 uHole;\nvarying vec3 vHoleW;\nvoid main() {\nif (distance(vHoleW.xz, uHole.xy) < uHole.z) discard;');
+  };
+  return mat;
+}
+
+function woodTexture() {
+  const s = 1024, cv = document.createElement('canvas');
+  cv.width = cv.height = s;
+  const g = cv.getContext('2d');
+  const planks = 5, pw = s / planks;
+  for (let i = 0; i < planks; i++) {
+    const hue = 24 + rand(-3, 3), light = 30 + rand(-4, 4);
+    g.fillStyle = 'hsl(' + hue + ',45%,' + light + '%)';
+    g.fillRect(i * pw, 0, pw, s);
+    for (let k = 0; k < 70; k++) {
+      g.strokeStyle = 'hsla(' + hue + ',40%,' + (light + rand(-9, 7)) + '%,' + rand(0.15, 0.5) + ')';
+      g.lineWidth = rand(0.6, 2.4);
+      const x = i * pw + rand(3, pw - 3), wob = rand(-6, 6);
+      g.beginPath(); g.moveTo(x, 0);
+      g.bezierCurveTo(x + wob, s * 0.33, x - wob, s * 0.66, x, s);
+      g.stroke();
+    }
+    g.fillStyle = 'rgba(20,10,5,.55)';
+    g.fillRect(i * pw, 0, 2, s);
+  }
+  const t = new T.CanvasTexture(cv);
+  t.wrapS = t.wrapT = T.RepeatWrapping;
+  t.repeat.set(24, 24);
+  t.encoding = T.sRGBEncoding;
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+
+const planeGeo = new T.PlaneGeometry(14, 14).rotateX(-Math.PI / 2);
+
+// Preview only: a wooden desktop.
+const deskWood = new T.Mesh(planeGeo, punchHole(new T.MeshStandardMaterial({ map: woodTexture(), roughness: 0.78, metalness: 0 })));
+deskWood.receiveShadow = true;
+world.add(deskWood);
+
+// AR only: an invisible sheet at desk height. It draws nothing but still hides
+// whatever is below the desk, so the throat is only visible through the opening.
+const occluder = new T.Mesh(planeGeo, new T.ShaderMaterial({
+  colorWrite: false,
+  uniforms: { uHole },
+  vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: 'uniform vec3 uHole; varying vec3 vW; void main(){ if (distance(vW.xz, uHole.xy) < uHole.z) discard; gl_FragColor = vec4(0.0); }'
+}));
+occluder.position.y = -0.0015;
+occluder.visible = false;
+world.add(occluder);
+
+// AR only: catches shadows so objects look planted on the real desk.
+const shadowCatcher = new T.Mesh(planeGeo, punchHole(new T.ShadowMaterial({ opacity: 0.38 })));
+shadowCatcher.receiveShadow = true;
+shadowCatcher.visible = false;
+world.add(shadowCatcher);
+
+// ---------------------------------------------------------------------
+// The creature: throat, lip, eyes, dust it breathes in
+// ---------------------------------------------------------------------
+const maw = new T.Group();
+maw.visible = false;
+world.add(maw);
+
+// Throat: a funnel hanging below the desk. Rings of muscle travel downward.
+const pitPts = [];
+for (let i = 0; i <= 28; i++) { const t = i / 28; pitPts.push(new T.Vector2(1 - 0.42 * smooth(t), -t)); }
+pitPts.push(new T.Vector2(0, -1));
+const pitUniforms = {
+  uTime: { value: 0 }, uFlow: { value: 0 },
+  uFlesh: { value: new T.Color(CFG.colors.flesh) },
+  uDeep: { value: new T.Color(CFG.colors.fleshDeep) },
+  uGlow: { value: new T.Color(CFG.colors.glow) }
+};
+const pit = new T.Mesh(new T.LatheGeometry(pitPts, 48), new T.ShaderMaterial({
+  side: T.DoubleSide,
+  uniforms: pitUniforms,
+  vertexShader: [
+    'uniform float uFlow;',
+    'varying float vD; varying float vA; varying float vWave; varying float vFold;',
+    'void main(){',
+    '  vec3 p = position;',
+    '  float d = -p.y;',
+    '  float a = uv.x * 6.2831853;',
+    '  float wave = sin(d * 16.0 - uFlow);',
+    '  float fold = sin(a * 9.0 + d * 3.0);',
+    '  p.xz *= 1.0 + (0.05 * wave + 0.035 * fold) * smoothstep(0.02, 0.2, d);',
+    '  vD = d; vA = uv.x; vWave = wave; vFold = fold;',
+    '  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);',
+    '}'
+  ].join('\n'),
+  fragmentShader: [
+    'uniform float uTime; uniform float uFlow; uniform vec3 uFlesh; uniform vec3 uDeep; uniform vec3 uGlow;',
+    'varying float vD; varying float vA; varying float vWave; varying float vFold;',
+    'float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }',
+    'void main(){',
+    '  float shade = 0.62 + 0.26 * vWave + 0.16 * vFold;',
+    '  vec3 col = mix(uFlesh, uDeep, smoothstep(0.0, 0.5, vD)) * shade;',
+    '  col *= 1.0 - smoothstep(0.2, 0.9, vD);',
+    '  vec2 g = vec2(vA * 24.0, vD * 14.0 - uFlow * 0.08);',
+    '  vec2 id = floor(g); vec2 f = fract(g) - 0.5;',
+    '  float h = hash(id);',
+    '  float spot = smoothstep(0.34, 0.05, length(f)) * step(0.74, h);',
+    '  float pulse = 0.5 + 0.5 * sin(uTime * 2.0 + h * 40.0);',
+    '  col += uGlow * spot * pulse * smoothstep(0.06, 0.2, vD) * (1.0 - smoothstep(0.55, 1.0, vD)) * 0.9;',
+    '  col += uGlow * 0.3 * smoothstep(0.72, 1.0, vD) * (0.6 + 0.4 * sin(uTime * 1.3));',
+    '  gl_FragColor = vec4(col, 1.0);',
+    '}'
+  ].join('\n')
+}));
+maw.add(pit);
+
+// Everything in `rim` is built for a pit of radius 1 and scaled to the real radius.
+const rim = new T.Group();
+maw.add(rim);
+
+// Lip: a lumpy wet ring around the opening.
+const lipGeo = new T.TorusGeometry(1.08, 0.15, 14, 64).rotateX(Math.PI / 2);
+(function lumpy() {
+  const p = lipGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const a = Math.atan2(z, x);
+    const k = 1 + 0.025 * Math.sin(a * 5 + 1.3) + 0.015 * Math.sin(a * 13);
+    p.setXYZ(i, x * k, y * 0.8 * (1 + 0.22 * Math.sin(a * 7 + 0.5)), z * k);
+  }
+  lipGeo.computeVertexNormals();
+})();
+const fleshMat = new T.MeshPhongMaterial({ color: C(CFG.colors.flesh), specular: C('#ff9db8'), shininess: 70 });
+const lip = new T.Mesh(lipGeo, fleshMat);
+rim.add(lip);
+
+// A soft dark stain on the desk around the lip helps it sit in a real room.
+const stain = new T.Mesh(new T.RingGeometry(1.0, 2.2, 48, 1).rotateX(-Math.PI / 2), new T.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  vertexShader: 'varying float vR; void main(){ vR = length(position.xz); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'varying float vR; void main(){ float a = 1.0 - smoothstep(1.0, 2.2, vR); gl_FragColor = vec4(0.03, 0.0, 0.01, 0.55 * a * a); }'
+}));
+stain.position.y = 0.004;
+rim.add(stain);
+
+// Dust that drifts in while it inhales.
+const MOTES = 150;
+const moteGeo = new T.BufferGeometry();
+(function () {
+  const pos = new Float32Array(MOTES * 3), seed = new Float32Array(MOTES * 3);
+  for (let i = 0; i < MOTES; i++) { seed[i * 3] = rand(0, 6.283); seed[i * 3 + 1] = Math.random(); seed[i * 3 + 2] = rand(0.6, 1.4); }
+  moteGeo.setAttribute('position', new T.BufferAttribute(pos, 3));
+  moteGeo.setAttribute('aSeed', new T.BufferAttribute(seed, 3));
+})();
+const moteUniforms = { uPhase: { value: 0 }, uVH: { value: 600 }, uSize: { value: 0.0035 } };
+const motes = new T.Points(moteGeo, new T.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: moteUniforms,
+  vertexShader: [
+    'uniform float uPhase; uniform float uVH; uniform float uSize;',
+    'attribute vec3 aSeed; varying float vAlpha;',
+    'void main(){',
+    '  float t = fract(aSeed.y + uPhase * 0.22 * aSeed.z);',
+    '  float rad = mix(3.4, 0.45, t * t);',
+    '  float ang = aSeed.x + 4.0 * t * t;',
+    '  float y = 0.05 + 0.5 * fract(aSeed.x * 7.31) * (1.0 - t);',
+    '  if (rad < 1.0) y -= (1.0 - rad) * 2.2;',
+    '  vec4 mv = modelViewMatrix * vec4(cos(ang) * rad, y, sin(ang) * rad, 1.0);',
+    '  vAlpha = smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(0.86, 1.0, t));',
+    '  gl_PointSize = uSize * aSeed.z * uVH * 0.5 * projectionMatrix[1][1] / max(0.05, -mv.z);',
+    '  gl_Position = projectionMatrix * mv;',
+    '}'
+  ].join('\n'),
+  fragmentShader: 'varying float vAlpha; void main(){ float d = length(gl_PointCoord - 0.5); float a = smoothstep(0.5, 0.1, d) * vAlpha * 0.55; gl_FragColor = vec4(1.0, 0.92, 0.8, a); }'
+}));
+motes.frustumCulled = false;
+rim.add(motes);
+
+// A ring that flashes outward when the pit opens or burps.
+const pulseRing = new T.Mesh(new T.RingGeometry(0.9, 1.0, 56).rotateX(-Math.PI / 2),
+  new T.MeshBasicMaterial({ color: new T.Color(CFG.colors.glow), transparent: true, opacity: 0, depthWrite: false }));
+pulseRing.position.y = 0.006;
+pulseRing.visible = false;
+maw.add(pulseRing);
+const pulse = { t: 1, dur: 0.7, from: 1, to: 5 };
+
+// Eyes that sit around the lip, blink, and watch whatever is nearest.
+function eyeMaterial(irisHex) {
+  return new T.ShaderMaterial({
+    uniforms: { uIris: { value: new T.Color(irisHex) }, uLight: { value: sunDirWorld }, uPupil: { value: 0.3 } },
+    vertexShader: [
+      'varying vec3 vN; varying vec3 vWN; varying vec3 vWP;',
+      'void main(){',
+      '  vN = normalize(position);',
+      '  vWN = normalize(mat3(modelMatrix) * normal);',
+      '  vec4 w = modelMatrix * vec4(position, 1.0); vWP = w.xyz;',
+      '  gl_Position = projectionMatrix * viewMatrix * w;',
+      '}'
+    ].join('\n'),
+    fragmentShader: [
+      'uniform vec3 uIris; uniform vec3 uLight; uniform float uPupil;',
+      'varying vec3 vN; varying vec3 vWN; varying vec3 vWP;',
+      'void main(){',
+      '  vec3 n = normalize(vN);',
+      '  float ang = acos(clamp(n.z, -1.0, 1.0));',
+      '  vec3 col = mix(vec3(0.94, 0.91, 0.85), vec3(0.86, 0.42, 0.45), smoothstep(0.8, 1.7, ang));',
+      '  float irisR = 0.66;',
+      '  vec3 iris = uIris * (0.72 + 0.28 * sin(atan(n.y, n.x) * 26.0));',
+      '  iris = mix(iris * 1.25, iris * 0.45, smoothstep(0.1, irisR, ang));',
+      '  col = mix(col, iris, 1.0 - smoothstep(irisR - 0.05, irisR, ang));',
+      '  float slit = length(vec2(n.x * 2.7, n.y));',
+      '  col = mix(col, vec3(0.02), (1.0 - smoothstep(uPupil - 0.04, uPupil, slit)) * step(0.0, n.z));',
+      '  vec3 wn = normalize(vWN);',
+      '  col *= 0.5 + 0.5 * max(dot(wn, uLight), 0.0);',
+      '  vec3 hv = normalize(uLight + normalize(cameraPosition - vWP));',
+      '  col += pow(max(dot(wn, hv), 0.0), 70.0) * 0.85;',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '}'
+    ].join('\n')
+  });
+}
+const eyeGeo = new T.SphereGeometry(1, 22, 16);
+const lidGeo = new T.TorusGeometry(1.03, 0.22, 8, 22).rotateX(Math.PI / 2);
+const eyes = [];
+for (let i = 0; i < CFG.eyes.count; i++) {
+  const holder = new T.Group(), squash = new T.Group();
+  const ball = new T.Mesh(eyeGeo, eyeMaterial(CFG.colors.iris[i % CFG.colors.iris.length]));
+  const lid = new T.Mesh(lidGeo, fleshMat);
+  lid.position.y = -0.1;
+  squash.add(ball); holder.add(squash, lid); maw.add(holder);
+  eyes.push({
+    holder, squash, ball,
+    angle: (i / CFG.eyes.count) * Math.PI * 2 + rand(-0.22, 0.22),
+    size: rand(0.75, 1.2), open: 0, openAt: 0, nextBlink: rand(1, 5), blinkT: 1
+  });
+}
+
+// AR aiming ring.
+const reticle = new T.Group();
+reticle.add(new T.Mesh(new T.RingGeometry(0.045, 0.055, 40).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ color: new T.Color(CFG.colors.glow) })));
+reticle.add(new T.Mesh(new T.CircleGeometry(0.006, 16).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ color: new T.Color(CFG.colors.glow) })));
+reticle.matrixAutoUpdate = false;
+reticle.visible = false;
+scene.add(reticle);
+
+// ---------------------------------------------------------------------
+// Things to eat. Each type: fit = how wide the pit must be (radius),
+// rad = footprint for bumping into neighbours, halfH = half its height.
+// ---------------------------------------------------------------------
+const M = (hex, rough, metal) => new T.MeshStandardMaterial({ color: C(hex), roughness: rough === undefined ? 0.6 : rough, metalness: metal || 0 });
+function mesh(geo, mat) { const m = new T.Mesh(geo, mat); m.castShadow = true; return m; }
+function at(m, x, y, z) { m.position.set(x, y, z); return m; }
+function group() { const g = new T.Group(); for (let i = 0; i < arguments.length; i++) g.add(arguments[i]); return g; }
+
+const TYPES = [
+  { name: 'marble', fit: 0.011, rad: 0.011, halfH: 0.011, roll: true,
+    build: () => mesh(new T.SphereGeometry(0.011, 16, 12), M(pick(['#2f7bd9', '#32b58a', '#d9a12f']), 0.15)) },
+  { name: 'coin', fit: 0.012, rad: 0.0125, halfH: 0.0011,
+    build: () => mesh(new T.CylinderGeometry(0.0125, 0.0125, 0.0022, 24), M('#d9aa3c', 0.35, 0.3)) },
+  { name: 'pencil', fit: 0.012, rad: 0.03, halfH: 0.0035,
+    build: () => {
+      const g = group(
+        mesh(new T.CylinderGeometry(0.0035, 0.0035, 0.12, 6), M('#f0c020', 0.5)),
+        at(mesh(new T.ConeGeometry(0.0035, 0.014, 6), M('#e0b98a', 0.7)), 0, 0.067, 0),
+        at(mesh(new T.ConeGeometry(0.0012, 0.005, 6), M('#2a2a2a', 0.5)), 0, 0.0715, 0),
+        at(mesh(new T.CylinderGeometry(0.0036, 0.0036, 0.008, 8), M('#b9bcc2', 0.3, 0.4)), 0, -0.064, 0),
+        at(mesh(new T.CylinderGeometry(0.0034, 0.0034, 0.008, 8), M('#f08aa0', 0.8)), 0, -0.072, 0));
+      g.rotation.z = Math.PI / 2;
+      return group(g);
+    } },
+  { name: 'die', fit: 0.013, rad: 0.013, halfH: 0.009,
+    build: () => mesh(new T.BoxGeometry(0.018, 0.018, 0.018), M(pick(['#d8342c', '#f4efe4', '#2c6fd8']), 0.35)) },
+  { name: 'eraser', fit: 0.013, rad: 0.021, halfH: 0.006,
+    build: () => group(
+      mesh(new T.BoxGeometry(0.042, 0.012, 0.018), M('#f29bb0', 0.9)),
+      mesh(new T.BoxGeometry(0.02, 0.0126, 0.0186), M('#3b62c4', 0.7))) },
+  { name: 'sticky notes', fit: 0.028, rad: 0.03, halfH: 0.006,
+    build: () => mesh(new T.BoxGeometry(0.05, 0.012, 0.05), M(pick(['#f6d84a', '#ff9ec0', '#8fe08a']), 0.85)) },
+  { name: 'tennis ball', fit: 0.033, rad: 0.033, halfH: 0.033, roll: true,
+    build: () => mesh(new T.SphereGeometry(0.033, 20, 14), M('#c8e03a', 0.9)) },
+  { name: 'apple', fit: 0.035, rad: 0.035, halfH: 0.031, roll: true,
+    build: () => {
+      const body = mesh(new T.SphereGeometry(0.034, 20, 16), M('#c9232b', 0.4));
+      body.scale.y = 0.91;
+      return group(body,
+        at(mesh(new T.CylinderGeometry(0.0015, 0.002, 0.014, 6), M('#5a3a1e', 0.8)), 0, 0.034, 0),
+        at(mesh(new T.SphereGeometry(0.008, 8, 6).scale(1.3, 0.25, 0.7), M('#3f9a3a', 0.6)), 0.009, 0.038, 0));
+    } },
+  { name: 'puzzle cube', fit: 0.04, rad: 0.034, halfH: 0.028,
+    build: () => mesh(new T.BoxGeometry(0.056, 0.056, 0.056),
+      ['#d8342c', '#f08a24', '#f4efe4', '#f6d84a', '#2fa35a', '#2c6fd8'].map(c => M(c, 0.45))) },
+  { name: 'mug', fit: 0.042, rad: 0.045, halfH: 0.045,
+    build: () => {
+      const col = pick(['#2aa7a0', '#e8e2d6', '#e0623a']);
+      const handle = mesh(new T.TorusGeometry(0.022, 0.006, 8, 18), M(col, 0.35));
+      return group(
+        mesh(new T.CylinderGeometry(0.04, 0.036, 0.09, 28), M(col, 0.35)),
+        at(mesh(new T.CylinderGeometry(0.035, 0.035, 0.002, 24), M('#2b1708', 0.25)), 0, 0.0445, 0),
+        at(handle, 0.046, 0, 0));
+    } },
+  { name: 'stapler', fit: 0.05, rad: 0.06, halfH: 0.02,
+    build: () => group(
+      at(mesh(new T.BoxGeometry(0.15, 0.012, 0.036), M('#22242a', 0.5)), 0, -0.014, 0),
+      at(mesh(new T.BoxGeometry(0.14, 0.022, 0.032), M('#d8342c', 0.35)), -0.003, 0.007, 0),
+      at(mesh(new T.BoxGeometry(0.02, 0.012, 0.034), M('#22242a', 0.5)), -0.064, -0.004, 0)) },
+  { name: 'doughnut', fit: 0.05, rad: 0.048, halfH: 0.016,
+    build: () => {
+      const icing = mesh(new T.TorusGeometry(0.032, 0.0165, 12, 28).rotateX(Math.PI / 2), M('#ff8fb8', 0.4));
+      icing.scale.y = 0.62; icing.position.y = 0.0065;
+      return group(mesh(new T.TorusGeometry(0.032, 0.016, 12, 28).rotateX(Math.PI / 2), M('#d9a05a', 0.8)), icing);
+    } },
+  { name: 'plant pot', fit: 0.055, rad: 0.055, halfH: 0.035,
+    build: () => {
+      const leaf = M('#3f9a3a', 0.8);
+      return group(
+        mesh(new T.CylinderGeometry(0.05, 0.036, 0.07, 22), M('#c4673c', 0.9)),
+        at(mesh(new T.CylinderGeometry(0.046, 0.046, 0.002, 20), M('#2b1b12', 1)), 0, 0.0345, 0),
+        at(mesh(new T.IcosahedronGeometry(0.036, 1), leaf), 0, 0.065, 0),
+        at(mesh(new T.IcosahedronGeometry(0.026, 1), leaf), 0.028, 0.085, 0.012),
+        at(mesh(new T.IcosahedronGeometry(0.024, 1), leaf), -0.024, 0.088, -0.014));
+    } },
+  { name: 'book', fit: 0.075, rad: 0.085, halfH: 0.015,
+    build: () => group(
+      mesh(new T.BoxGeometry(0.13, 0.03, 0.19), M(pick(['#8a2433', '#1f4e79', '#2d6a4f']), 0.7)),
+      at(mesh(new T.BoxGeometry(0.126, 0.024, 0.186), M('#efe8d8', 0.95)), 0.004, 0, 0)) },
+  { name: 'basketball', fit: 0.075, rad: 0.075, halfH: 0.075, roll: true,
+    build: () => group(
+      mesh(new T.SphereGeometry(0.075, 28, 20), M('#d9682a', 0.85)),
+      mesh(new T.TorusGeometry(0.0752, 0.0012, 6, 48), M('#1c1410', 0.8)),
+      mesh(new T.TorusGeometry(0.0752, 0.0012, 6, 48).rotateY(Math.PI / 2), M('#1c1410', 0.8))) },
+  { name: 'laptop', fit: 0.13, rad: 0.15, halfH: 0.009,
+    build: () => group(
+      mesh(new T.BoxGeometry(0.3, 0.018, 0.21), M('#b8bcc4', 0.35, 0.4)),
+      at(mesh(new T.CylinderGeometry(0.014, 0.014, 0.001, 20), M('#8d9199', 0.3, 0.4)), 0, 0.0092, 0)) }
+];
+
+// ---------------------------------------------------------------------
+// Game state
+// ---------------------------------------------------------------------
+const hole = {
+  open: false, pos: new T.Vector3(), target: new T.Vector3(),
+  r: 0, rVel: 0, rTarget: 0, depth: CFG.hole.depthMin
+};
+const game = { state: 'idle', eaten: 0, wave: 0, waveTimer: 0, burpAt: -1, sinceBurp: 0, gulp: 0, squint: 0, flow: 0, phase: 0 };
+const bodies = [];
+const queue = [];          // things waiting to drop: { type, x, z, t }
+let time = 0, breathMul = 1, breathLevel = 0;
+
+function fitsNow(type) { return type.fit <= hole.rTarget * CFG.hole.fitFactor; }
+
+function addBody(type, x, z) {
+  const root = new T.Group(), stretch = new T.Group(), model = type.build();
+  stretch.add(model); root.add(stretch); world.add(root);
+  const b = {
+    type, root, stretch, model,
+    pos: new T.Vector3(x, type.halfH + CFG.waves.dropHeight + rand(0, 0.08), z),
+    vel: new T.Vector3(), quat: new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), rand(0, 6.283)),
+    angVel: new T.Vector3(), spin: rand(-1, 1), falling: false, fallF: 0, shrink: 1,
+    mass: type.rad * type.rad * type.halfH, dead: false
+  };
+  bodies.push(b);
+  return b;
+}
+
+function removeBody(b) {
+  b.dead = true;
+  world.remove(b.root);
+  b.root.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+}
+
+function freeSpot(type) {
+  const minR = Math.max(CFG.waves.ringMin, hole.rTarget * 2.6 + type.rad);
+  let x = 0, z = 0;
+  for (let tries = 0; tries < 14; tries++) {
+    const a = rand(0, 6.283), d = rand(minR, minR + CFG.waves.ringWidth);
+    x = hole.pos.x + Math.cos(a) * d; z = hole.pos.z + Math.sin(a) * d;
+    let clear = true;
+    for (const o of bodies) if (Math.hypot(o.pos.x - x, o.pos.z - z) < o.type.rad + type.rad + 0.01) { clear = false; break; }
+    for (const q of queue) if (Math.hypot(q.x - x, q.z - z) < q.type.rad + type.rad + 0.01) { clear = false; break; }
+    if (clear) break;
+  }
+  return { x, z };
+}
+
+function enqueue(types) {
+  types.forEach((type, i) => {
+    if (bodies.length + queue.length >= CFG.waves.maxBodies) return;
+    const s = freeSpot(type);
+    queue.push({ type, x: s.x, z: s.z, t: time + i * CFG.waves.stagger });
+  });
+}
+
+function edible() {
+  const lim = hole.rTarget * CFG.hole.fitFactor;
+  return TYPES.filter(t => t.fit <= lim).sort((a, b) => b.fit - a.fit).slice(0, 6);
+}
+
+function startWave() {
+  game.wave++;
+  const lim = hole.rTarget * CFG.hole.fitFactor;
+  const now = edible();
+  const stretch = TYPES.filter(t => t.fit > lim && t.fit <= lim * 1.35);
+  const list = [];
+  for (let i = 0; i < CFG.waves.small; i++) list.push(pick(now));
+  for (let i = 0; i < CFG.waves.stretch; i++) list.push(pick(stretch.length ? stretch : now));
+  enqueue(list);
+}
+
+function openHole(x, z) {
+  hole.pos.set(x, 0, z); hole.target.copy(hole.pos);
+  hole.r = 0; hole.rVel = 0; hole.rTarget = CFG.hole.startRadius; hole.open = true;
+  game.state = 'open'; game.waveTimer = 0.9;
+  eyes.forEach((e, i) => { e.open = 0; e.openAt = time + 0.5 + i * 0.13; });
+  firePulse(0.8, 1, 5.5);
+  Sound.open();
+  setHint(xr.session ? 'Tap or drag on the desk to steer the pit under things' : 'Drag to steer the pit under things. Right-drag to look around.', 7);
+}
+
+function resetGame() {
+  bodies.slice().forEach(removeBody);
+  bodies.length = 0; queue.length = 0;
+  hole.open = false; hole.rTarget = 0;
+  game.state = 'idle'; game.eaten = 0; game.wave = 0; game.sinceBurp = 0; game.burpAt = -1;
+  setHint(idleHint(), 0);
+}
+
+function idleHint() {
+  if (xr.session) return 'Aim the ring at your desk, then tap';
+  return (matchMedia('(pointer: coarse)').matches ? 'Tap' : 'Click') + ' the desk to open the pit';
+}
+
+function firePulse(dur, from, to) { pulse.t = 0; pulse.dur = dur; pulse.from = from; pulse.to = to; }
+
+function swallow(b) {
+  removeBody(b);
+  game.eaten++; game.sinceBurp++;
+  hole.rTarget = Math.min(CFG.hole.maxRadius, hole.rTarget + b.type.fit * CFG.hole.growPerFit);
+  hole.rVel -= hole.r * 2.4;
+  game.gulp = 1; game.squint = 1;
+  Sound.gulp(b.type.fit);
+  if (game.sinceBurp >= CFG.burp.every && game.burpAt < 0) { game.sinceBurp = 0; game.burpAt = time + 0.55; }
+}
+
+function burp() {
+  const reach = hole.r * 6;
+  for (const b of bodies) {
+    if (b.falling) continue;
+    const dx = b.pos.x - hole.pos.x, dz = b.pos.z - hole.pos.z, d = Math.hypot(dx, dz) || 1e-4;
+    if (d > reach) continue;
+    const k = CFG.burp.impulse * (1 - d / reach);
+    b.vel.x += dx / d * k; b.vel.z += dz / d * k; b.vel.y += 0.6 * k;
+  }
+  hole.rVel += hole.r * 4;
+  firePulse(0.6, 1, 4.5);
+  Sound.burp();
+  setHint('Excuse me.', 2);
+}
+
+// ---------------------------------------------------------------------
+// Physics: gravity, desk contact, suction, and simple bumping
+// ---------------------------------------------------------------------
+const tmpQ = new T.Quaternion(), tmpQ2 = new T.Quaternion(), tmpV = new T.Vector3(), tmpV2 = new T.Vector3();
+const UP = new T.Vector3(0, 1, 0);
+let tooBigNear = false;
+
+function spinBy(b, axis, angle) { tmpQ.setFromAxisAngle(axis, angle); b.quat.premultiply(tmpQ); }
+
+function stepBody(b, dt) {
+  const R = hole.r, open = hole.open && R > 0.006, P = CFG.physics;
+  let dx = b.pos.x - hole.pos.x, dz = b.pos.z - hole.pos.z;
+  let d = Math.hypot(dx, dz) || 1e-5;
+  const nx = dx / d, nz = dz / d;
+  const fits = b.type.fit <= R * CFG.hole.fitFactor;
+
+  if (!b.falling && open && fits && d < R * 0.8 && b.pos.y <= b.type.halfH + 0.02) {
+    b.falling = true;
+    b.angVel.set(rand(-6, 6), rand(-3, 3), rand(-6, 6));
+  }
+
+  if (b.falling) {
+    b.vel.y -= P.gravity * 0.55 * dt;
+    b.vel.x += (-dx * 60 - b.vel.x * 8) * dt;
+    b.vel.z += (-dz * 60 - b.vel.z * 8) * dt;
+    b.pos.addScaledVector(b.vel, dt);
+    const f = clamp(-(b.pos.y - b.type.halfH) / hole.depth, 0, 1);
+    b.fallF = f;
+    b.shrink = 1 - 0.8 * smooth(f * 1.25);
+    const wall = Math.max(0, R * (1 - 0.42 * smooth(f)) - b.type.fit * b.shrink * 0.7);
+    dx = b.pos.x - hole.pos.x; dz = b.pos.z - hole.pos.z; d = Math.hypot(dx, dz);
+    if (d > wall && d > 1e-6) { b.pos.x = hole.pos.x + dx / d * wall; b.pos.z = hole.pos.z + dz / d * wall; }
+    const w = b.angVel.length();
+    if (w > 1e-4) spinBy(b, tmpV.copy(b.angVel).multiplyScalar(1 / w), w * dt);
+    if (f > 0.8) swallow(b);
+    return;
+  }
+
+  const onDesk = b.pos.y <= b.type.halfH + 1e-4;
+  let speed = Math.hypot(b.vel.x, b.vel.z);
+  let ax = 0, az = 0;
+  if (open) {
+    const dd = Math.max(d, R);
+    let a = CFG.pull.strength * breathMul * (R / dd) * (R / dd);
+    if (!fits) { a *= CFG.pull.bigObjectFactor; if (d < R * 1.3) tooBigNear = true; }
+    const awake = !onDesk || speed > 0.01 || a > CFG.pull.wakeAccel;
+    if (awake && d < R * CFG.pull.rangeRadii * 1.5 && d > R * 0.2) {
+      ax = (-nx - nz * CFG.pull.swirl) * a;
+      az = (-nz + nx * CFG.pull.swirl) * a;
+    }
+  }
+  b.vel.x += ax * dt; b.vel.z += az * dt; b.vel.y -= P.gravity * dt;
+  b.pos.addScaledVector(b.vel, dt);
+
+  if (b.pos.y <= b.type.halfH) {
+    b.pos.y = b.type.halfH;
+    if (b.vel.y < -0.35) { Sound.thud(-b.vel.y * b.type.rad * 20); b.vel.y *= -P.bounce; } else b.vel.y = 0;
+    const k = Math.exp(-(b.type.roll ? P.rollFriction : P.friction) * dt);
+    b.vel.x *= k; b.vel.z *= k;
+    speed = Math.hypot(b.vel.x, b.vel.z);
+    if (speed < 0.004 && ax === 0 && az === 0) { b.vel.x = 0; b.vel.z = 0; speed = 0; }
+    if (speed > 0) {
+      if (b.type.roll) spinBy(b, tmpV.set(b.vel.z, 0, -b.vel.x).multiplyScalar(1 / speed), speed * dt / b.type.halfH);
+      else spinBy(b, UP, b.spin * speed * 4 * dt);
+    }
+  }
+}
+
+function collide() {
+  for (let i = 0; i < bodies.length; i++) {
+    const a = bodies[i];
+    if (a.falling) continue;
+    for (let j = i + 1; j < bodies.length; j++) {
+      const b = bodies[j];
+      if (b.falling) continue;
+      if (Math.abs(a.pos.y - b.pos.y) > a.type.halfH + b.type.halfH) continue;
+      const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, min = a.type.rad + b.type.rad;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= min * min) continue;
+      const d = Math.sqrt(d2) || 1e-5, nx = dx / d, nz = dz / d, over = min - d;
+      const wa = b.mass / (a.mass + b.mass), wb = 1 - wa;
+      a.pos.x -= nx * over * wa; a.pos.z -= nz * over * wa;
+      b.pos.x += nx * over * wb; b.pos.z += nz * over * wb;
+      const rv = (b.vel.x - a.vel.x) * nx + (b.vel.z - a.vel.z) * nz;
+      if (rv < 0) {
+        const jn = -1.2 * rv;
+        a.vel.x -= nx * jn * wa; a.vel.z -= nz * jn * wa;
+        b.vel.x += nx * jn * wb; b.vel.z += nz * jn * wb;
+      }
+    }
+  }
+}
+
+function stepWorld(dt) {
+  // steer the pit toward where the player is pointing
+  if (hole.open) {
+    tmpV.copy(hole.target).sub(hole.pos); tmpV.y = 0;
+    const dist = tmpV.length();
+    if (dist > 1e-5) hole.pos.addScaledVector(tmpV, Math.min(1, CFG.hole.moveSpeed * dt / dist));
+  }
+  // jelly spring on the radius
+  hole.rVel += (CFG.hole.spring * (hole.rTarget - hole.r) - CFG.hole.damping * hole.rVel) * dt;
+  hole.r = Math.max(0, hole.r + hole.rVel * dt);
+  hole.depth = CFG.hole.depthMin + CFG.hole.depthPerRadius * hole.r;
+
+  for (let i = 0; i < bodies.length; i++) stepBody(bodies[i], dt);
+  for (let i = bodies.length - 1; i >= 0; i--) if (bodies[i].dead) bodies.splice(i, 1);
+  collide();
+}
+
+// ---------------------------------------------------------------------
+// Sound, all synthesised so there are no files to load
+// ---------------------------------------------------------------------
+const Sound = {
+  ctx: null, master: null, on: true, noise: null, breathGain: null, breathFilter: null,
+  init() {
+    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); return; }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = this.ctx = new AC();
+      this.master = ctx.createGain();
+      this.master.gain.value = this.on ? CFG.audio.volume : 0;
+      this.master.connect(ctx.destination);
+      const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      this.noise = buf;
+      const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+      this.breathFilter = ctx.createBiquadFilter(); this.breathFilter.type = 'lowpass'; this.breathFilter.frequency.value = 250;
+      this.breathGain = ctx.createGain(); this.breathGain.gain.value = 0;
+      src.connect(this.breathFilter); this.breathFilter.connect(this.breathGain); this.breathGain.connect(this.master);
+      src.start();
+    } catch (e) { this.ctx = null; }
+  },
+  tone(type, f0, f1, dur, vol, lowpass) {
+    if (!this.ctx) return null;
+    const ctx = this.ctx, t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    let out = o;
+    if (lowpass) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lowpass; o.connect(f); out = f; }
+    out.connect(g); g.connect(this.master);
+    o.start(t); o.stop(t + dur + 0.05);
+    return g;
+  },
+  burst(dur, freq, vol) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t = ctx.currentTime, s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    s.buffer = this.noise; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 0.8;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f); f.connect(g); g.connect(this.master);
+    s.start(t, Math.random()); s.stop(t + dur + 0.05);
+  },
+  gulp(size) { this.tone('sine', clamp(320 - size * 1800, 110, 320), 52, 0.24, 0.55); this.burst(0.09, 480, 0.12); },
+  open() { this.tone('sine', 72, 30, 0.8, 0.7); this.burst(0.5, 170, 0.22); },
+  thud(v) { this.burst(0.05, 700, clamp(v * 0.05, 0.01, 0.18)); },
+  burp() {
+    const g = this.tone('sawtooth', 96, 56, 0.55, 0.4, 620);
+    if (!g) return;
+    const ctx = this.ctx, lfo = ctx.createOscillator(), lg = ctx.createGain();
+    lfo.frequency.value = 27; lg.gain.value = 0.25; lfo.connect(lg); lg.connect(g.gain);
+    lfo.start(); lfo.stop(ctx.currentTime + 0.6);
+  },
+  breath(level) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.breathGain.gain.setTargetAtTime(level * 0.09, t, 0.08);
+    this.breathFilter.frequency.setTargetAtTime(220 + level * 520, t, 0.1);
+  },
+  toggle() {
+    this.on = !this.on;
+    if (this.master) this.master.gain.value = this.on ? CFG.audio.volume : 0;
+    return this.on;
+  }
+};
+
+// ---------------------------------------------------------------------
+// HUD
+// ---------------------------------------------------------------------
+let hintUntil = 0, hintSticky = '';
+function setHint(text, seconds) {
+  hintEl.textContent = text;
+  if (seconds > 0) hintUntil = time + seconds; else { hintUntil = 0; hintSticky = text; }
+}
+function updateHud() {
+  if (hintUntil && time > hintUntil) { hintUntil = 0; hintEl.textContent = game.state === 'idle' ? hintSticky : ''; }
+  let s = 'Nothing eaten yet';
+  if (game.state === 'open') {
+    const cm = Math.round(hole.rTarget * 200);
+    s = 'Eaten ' + game.eaten + ' · Mouth ' + cm + ' cm' + (hole.rTarget >= CFG.hole.maxRadius ? ' (fully grown)' : '') + ' · Wave ' + Math.max(1, game.wave);
+  }
+  if (statsEl.textContent !== s) statsEl.textContent = s;
+}
+
+// ---------------------------------------------------------------------
+// Desktop / touch preview controls
+// ---------------------------------------------------------------------
+const raycaster = new T.Raycaster(), ndc = new T.Vector2(), deskPlane = new T.Plane(new T.Vector3(0, 1, 0), 0), deskHit = new T.Vector3();
+const pointers = new Map();
+let steering = false, pinchDist = 0;
+
+function setTarget(x, z) {
+  const d = Math.hypot(x, z), max = CFG.hole.roamRadius;
+  if (d > max) { x *= max / d; z *= max / d; }
+  hole.target.set(x, 0, z);
+}
+function deskPoint(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set((cx - r.left) / r.width * 2 - 1, -((cy - r.top) / r.height * 2 - 1));
+  raycaster.setFromCamera(ndc, camera);
+  const p = raycaster.ray.intersectPlane(deskPlane, deskHit);
+  return p && p.length() < 3 ? p : null;
+}
+function steerAt(cx, cy, pressed) {
+  const p = deskPoint(cx, cy);
+  if (!p) return false;
+  if (game.state === 'idle') { if (pressed) openHole(clamp(p.x, -0.4, 0.4), clamp(p.z, -0.4, 0.4)); }
+  else setTarget(p.x, p.z);
+  return true;
+}
+canvas.addEventListener('pointerdown', e => {
+  if (xr.session) return;
+  Sound.init();
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  steering = pointers.size === 1 && e.button === 0 && steerAt(e.clientX, e.clientY, true);
+  pinchDist = 0;
+});
+canvas.addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId);
+  if (!p || xr.session) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (steering && pointers.size === 1) { steerAt(e.clientX, e.clientY, false); return; }
+  const n = pointers.size;
+  orbit.az -= dx * 0.006 / n;
+  orbit.pol = clamp(orbit.pol - dy * 0.005 / n, 0.12, 1.36);
+  if (n === 2) {
+    const [a, b] = Array.from(pointers.values());
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist > 0) orbit.dist = clamp(orbit.dist * pinchDist / dist, CFG.camera.minDist, CFG.camera.maxDist);
+    pinchDist = dist;
+  }
+});
+function pointerEnd(e) { pointers.delete(e.pointerId); steering = false; pinchDist = 0; }
+canvas.addEventListener('pointerup', pointerEnd);
+canvas.addEventListener('pointercancel', pointerEnd);
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  orbit.dist = clamp(orbit.dist * Math.exp(e.deltaY * 0.001), CFG.camera.minDist, CFG.camera.maxDist);
+}, { passive: false });
+
+function resize() {
+  if (renderer.xr.isPresenting) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------------------------------------------------------------------
+// AR (WebXR): find the desk with hit-testing, tap to open, tap/drag to steer
+// ---------------------------------------------------------------------
+const xr = { session: null, hitSource: null, hasHit: false, hitPos: new T.Vector3(), pressed: false, steer: null, skip: null, viewPos: new T.Vector3(), lostAt: 0 };
+const ui = $('ui'), bAR = $('bAR');
+
+async function detectAR() {
+  let ok = false;
+  try { ok = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { ok = false; }
+  if (ok) { bAR.hidden = false; noteEl.textContent = 'AR is available on this device. Press Start AR and point at your desk.'; }
+  else noteEl.textContent = 'This is the 3D preview. For AR, open this page over HTTPS in Chrome on Android or in the Quest browser.';
+}
+
+async function startAR() {
+  Sound.init();
+  try {
+    const session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: ui }
+    });
+    renderer.xr.setReferenceSpaceType('local');
+    await renderer.xr.setSession(session);
+    xr.session = session;
+    session.addEventListener('end', endAR);
+    session.addEventListener('selectstart', e => { xr.steer = e.inputSource; xr.pressed = true; Sound.init(); });
+    session.addEventListener('selectend', e => { if (xr.steer === e.inputSource) xr.steer = null; if (xr.skip === e.inputSource) xr.skip = null; });
+    const viewer = await session.requestReferenceSpace('viewer');
+    xr.hitSource = await session.requestHitTestSource({ space: viewer });
+    document.body.classList.add('ar');
+    deskWood.visible = false; occluder.visible = true; shadowCatcher.visible = true;
+    scene.background = null; scene.fog = null;
+    bAR.textContent = 'Exit AR'; noteEl.textContent = '';
+    resetGame();
+  } catch (e) {
+    if (xr.session) { try { xr.session.end(); } catch (err) {} }
+    setHint('AR could not start here: ' + (e && e.message ? e.message : 'not allowed'), 6);
+  }
+}
+
+function endAR() {
+  if (xr.hitSource) { try { xr.hitSource.cancel(); } catch (e) {} }
+  xr.session = null; xr.hitSource = null; xr.steer = null; xr.skip = null; xr.hasHit = false;
+  reticle.visible = false;
+  document.body.classList.remove('ar');
+  deskWood.visible = true; occluder.visible = false; shadowCatcher.visible = false;
+  scene.background = bgColor; scene.fog = fog;
+  world.position.set(0, 0, 0);
+  bAR.textContent = 'Start AR';
+  resetGame();
+  resize();
+}
+
+function updateXR(frame) {
+  const ref = renderer.xr.getReferenceSpace();
+  if (!ref) return;
+  const vp = frame.getViewerPose(ref);
+  if (vp) xr.viewPos.set(vp.transform.position.x, vp.transform.position.y, vp.transform.position.z);
+
+  xr.hasHit = false;
+  if (xr.hitSource) {
+    const res = frame.getHitTestResults(xr.hitSource);
+    if (res.length) {
+      const pose = res[0].getPose(ref);
+      // only accept surfaces that face up, like a desk or the floor
+      if (pose && pose.transform.matrix[5] > 0.75) {
+        reticle.matrix.fromArray(pose.transform.matrix);
+        xr.hitPos.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
+        xr.hasHit = true; xr.lostAt = time;
+      }
+    }
+  }
+  reticle.visible = game.state === 'idle' && xr.hasHit;
+  if (game.state === 'idle' && !hintUntil) {
+    const want = time - xr.lostAt > 2 ? 'Move slowly so it can find a flat surface' : idleHint();
+    if (hintEl.textContent !== want) setHint(want, 0);
+  }
+
+  if (xr.pressed) {
+    xr.pressed = false;
+    if (game.state === 'idle' && xr.hasHit) {
+      world.position.copy(xr.hitPos);
+      openHole(0, 0);
+      xr.skip = xr.steer;      // this press placed the pit, do not also steer with it
+    }
+  }
+  if (xr.steer && xr.steer !== xr.skip && game.state === 'open') {
+    const pose = frame.getPose(xr.steer.targetRaySpace, ref);
+    if (pose) {
+      const m = pose.transform.matrix, o = pose.transform.position;
+      const dy = -m[9];
+      if (dy < -0.02) {
+        const t = (world.position.y - o.y) / dy;
+        if (t > 0 && t < 6) setTarget(o.x - m[8] * t - world.position.x, o.z - m[10] * t - world.position.z);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------
+// Buttons
+// ---------------------------------------------------------------------
+bAR.addEventListener('click', () => { if (xr.session) xr.session.end(); else startAR(); });
+$('bFeed').addEventListener('click', () => {
+  Sound.init();
+  if (game.state !== 'open') { setHint('Open the pit first', 2.5); return; }
+  const now = edible(), list = [];
+  for (let i = 0; i < 5; i++) list.push(pick(now));
+  enqueue(list);
+});
+$('bSound').addEventListener('click', e => {
+  Sound.init();
+  const on = Sound.toggle();
+  e.currentTarget.textContent = on ? 'Sound on' : 'Sound off';
+  e.currentTarget.setAttribute('aria-pressed', String(on));
+});
+$('bReset').addEventListener('click', () => { Sound.init(); resetGame(); });
+// In AR, a tap on a button must not also count as a tap on the desk.
+ui.querySelectorAll('button').forEach(b => b.addEventListener('beforexrselect', e => e.preventDefault()));
+
+// ---------------------------------------------------------------------
+// Per-frame update
+// ---------------------------------------------------------------------
+const eyeTarget = new T.Vector3(), eyeWorld = new T.Vector3(), camWorld = new T.Vector3();
+let acc = 0, last = 0, tooBigHintAt = -99;
+
+function syncBody(b) {
+  b.root.position.copy(b.pos);
+  let s = 1, k = 1;
+  if (b.falling) {
+    tmpV.set(0, -1, 0); s = 1 + 1.3 * b.fallF; k = b.shrink;
+  } else if (hole.open && hole.r > 0.006 && b.type.fit <= hole.r * CFG.hole.fitFactor) {
+    const dx = b.pos.x - hole.pos.x, dz = b.pos.z - hole.pos.z, d = Math.hypot(dx, dz) || 1e-5;
+    const prox = clamp(1 - (d - hole.r) / (1.3 * hole.r), 0, 1);
+    if (prox > 0) { tmpV.set(-dx / d, -0.15, -dz / d).normalize(); s = 1 + 0.3 * prox * breathLevel; }
+  }
+  if (s > 1.002 || k < 0.998) {
+    tmpQ2.setFromUnitVectors(Z_AXIS, tmpV);
+    b.stretch.quaternion.copy(tmpQ2);
+    const w = k / Math.sqrt(s);
+    b.stretch.scale.set(w, w, k * s);
+    b.model.quaternion.copy(tmpQ2).invert().multiply(b.quat);
+  } else {
+    b.stretch.quaternion.set(0, 0, 0, 1);
+    b.stretch.scale.set(1, 1, 1);
+    b.model.quaternion.copy(b.quat);
+  }
+}
+
+function update(dt) {
+  // breathing: suction rises and falls
+  const B = CFG.breath, p = (time % B.period) / B.period;
+  breathLevel = hole.open && p < B.inhaleFrac ? Math.sin(Math.PI * p / B.inhaleFrac) : 0;
+  breathMul = B.exhalePull + (B.inhalePull - B.exhalePull) * smooth(breathLevel);
+  Sound.breath(breathLevel);
+
+  // things waiting to drop in
+  for (let i = queue.length - 1; i >= 0; i--) if (time >= queue[i].t) { const q = queue[i]; queue.splice(i, 1); addBody(q.type, q.x, q.z); }
+
+  // next wave once nothing edible is left
+  if (game.state === 'open') {
+    const left = bodies.some(b => fitsNow(b.type)) || queue.length > 0;
+    if (!left) { game.waveTimer -= dt; if (game.waveTimer <= 0) { startWave(); game.waveTimer = 1.4; } }
+    else game.waveTimer = 1.4;
+    if (game.burpAt > 0 && time >= game.burpAt) { game.burpAt = -1; burp(); }
+  }
+
+  tooBigNear = false;
+  acc += dt;
+  let n = 0;
+  while (acc >= CFG.physics.step && n < 8) { stepWorld(CFG.physics.step); acc -= CFG.physics.step; n++; }
+  if (n === 8) acc = 0;
+  if (tooBigNear && time - tooBigHintAt > 9 && !hintUntil) { tooBigHintAt = time; setHint('That one is too big. Feed it smaller things first.', 4); }
+
+  // creature visuals
+  const r = hole.r;
+  maw.visible = r > 0.002;
+  maw.position.copy(hole.pos);
+  uHole.value.set(world.position.x + hole.pos.x, world.position.z + hole.pos.z, maw.visible ? r : 0);
+  game.gulp = Math.max(0, game.gulp - dt * 2.2);
+  game.squint = Math.max(0, game.squint - dt * 3);
+  game.flow += dt * (3 + 16 * game.gulp);
+  game.phase += dt * (0.25 + breathLevel);
+  if (maw.visible) {
+    const lipPulse = 1 + 0.035 * breathLevel - 0.05 * game.gulp;
+    pit.scale.set(r, hole.depth, r);
+    rim.scale.setScalar(r);
+    lip.scale.set(lipPulse, 1 + 0.25 * breathLevel, lipPulse);
+    pitUniforms.uTime.value = time; pitUniforms.uFlow.value = game.flow;
+    moteUniforms.uPhase.value = game.phase;
+    moteUniforms.uVH.value = renderer.xr.isPresenting && xr.session && xr.session.renderState.baseLayer
+      ? xr.session.renderState.baseLayer.framebufferHeight : renderer.domElement.height;
+
+    // what the eyes look at: the nearest thing on the desk, otherwise you
+    if (renderer.xr.isPresenting) camWorld.copy(xr.viewPos); else camWorld.copy(camera.position);
+    let best = null, bestD = 0.6;
+    for (const b of bodies) { if (b.falling) continue; const d = Math.hypot(b.pos.x - hole.pos.x, b.pos.z - hole.pos.z); if (d < bestD) { bestD = d; best = b; } }
+    if (best) eyeTarget.copy(best.pos).add(world.position); else eyeTarget.copy(camWorld);
+
+    for (const e of eyes) {
+      if (time > e.openAt) e.open = Math.min(1, e.open + dt * 5);
+      e.nextBlink -= dt;
+      if (e.nextBlink <= 0) { e.nextBlink = rand(1.6, 6); e.blinkT = 0; }
+      e.blinkT = Math.min(1, e.blinkT + dt / 0.16);
+      const blink = 1 - Math.sin(Math.PI * e.blinkT);
+      const lidOpen = Math.max(0.06, e.open * blink * (1 - 0.45 * game.squint));
+      const er = (0.008 + 0.11 * r) * e.size * (0.3 + 0.7 * e.open);
+      const ring = r * 1.25 + er * 1.15;
+      e.holder.position.set(Math.cos(e.angle) * ring, er * 0.2, Math.sin(e.angle) * ring);
+      e.holder.scale.setScalar(er);
+      e.squash.scale.y = lidOpen;
+      e.holder.getWorldPosition(eyeWorld);
+      tmpV2.copy(eyeTarget).sub(eyeWorld).normalize();
+      tmpV2.y = Math.max(tmpV2.y, 0.5); tmpV2.normalize();
+      tmpQ.setFromUnitVectors(Z_AXIS, tmpV2);
+      e.ball.quaternion.slerp(tmpQ, 1 - Math.exp(-9 * dt));
+      e.ball.material.uniforms.uPupil.value = best ? 0.36 : 0.26;
+    }
+  }
+
+  // open / burp flash
+  if (pulse.t < 1) {
+    pulse.t = Math.min(1, pulse.t + dt / pulse.dur);
+    const k = 1 - Math.pow(1 - pulse.t, 3);
+    pulseRing.visible = true;
+    pulseRing.scale.setScalar(Math.max(r, CFG.hole.startRadius) * (pulse.from + (pulse.to - pulse.from) * k));
+    pulseRing.material.opacity = 0.7 * (1 - pulse.t);
+  } else pulseRing.visible = false;
+
+  for (const b of bodies) syncBody(b);
+
+  sun.position.set(hole.pos.x + sunDirWorld.x, sunDirWorld.y, hole.pos.z + sunDirWorld.z);
+  sun.target.position.set(hole.pos.x, 0, hole.pos.z);
+
+  if (!renderer.xr.isPresenting) {
+    const grow = 1 + Math.max(0, hole.rTarget - CFG.hole.startRadius) * 6;
+    const k = 1 - Math.exp(-2.5 * dt);
+    orbit.target.x += (hole.pos.x * 0.6 - orbit.target.x) * k;
+    orbit.target.z += (hole.pos.z * 0.6 - orbit.target.z) * k;
+    orbit.grow = (orbit.grow || 1) + (grow - (orbit.grow || 1)) * k;
+    const dist = orbit.dist * orbit.grow, s = Math.sin(orbit.pol);
+    camera.position.set(orbit.target.x + dist * s * Math.sin(orbit.az), orbit.target.y + dist * Math.cos(orbit.pol), orbit.target.z + dist * s * Math.cos(orbit.az));
+    camera.lookAt(orbit.target);
+  }
+  updateHud();
+}
+
+function tick(ms, frame) {
+  const now = (ms || 0) / 1000;
+  let dt = now - last; last = now;
+  if (!(dt > 0)) dt = 1 / 60;
+  dt = Math.min(dt, 0.05);
+  time += dt;
+  if (frame && xr.session) updateXR(frame);
+  update(dt);
+  renderer.render(scene, camera);
+}
+
+setHint(idleHint(), 0);
+detectAR();
+renderer.setAnimationLoop(tick);
+
+// handy for tinkering from the console
+window.GULP = { CFG, game, hole, bodies, TYPES, openHole, resetGame, startWave };
+})();
+</script>
+</body>
+</html>
