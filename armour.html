@@ -160,7 +160,7 @@ const $ = id => document.getElementById(id);
 const toastEl = $('toast'), noteEl = $('note'), hintText = $('hintText');
 if (!window.THREE) { toastEl.textContent = 'Three.js did not load. Check your connection and reload.'; return; }
 const T = THREE;
-const BUILD = 2;
+const BUILD = 3;
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const C = hex => new T.Color(hex).convertSRGBToLinear();
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -388,19 +388,40 @@ function bilateral(make) {
 // Generated models: loaded once, then cloned onto the body
 // ---------------------------------------------------------------------
 const modelCache = {}, genMats = [];
+function prepareModel(key, g) {
+  g.scene.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    if (CFG.models[key].tint && o.material && genMats.indexOf(o.material) < 0) { o.material.userData.base = o.material.color.clone(); genMats.push(o.material); }
+  });
+  applyPaint();
+  return g.scene;
+}
+// Where a .glb cannot be served, the same model sits beside it as base64 in a .js file.
+function loadEmbedded(key) {
+  return new Promise((resolve, reject) => {
+    const tag = document.createElement('script');
+    tag.src = CFG.models[key].file.replace(/\.glb$/, '.js');
+    tag.onerror = () => reject(new Error('model file missing'));
+    tag.onload = () => {
+      const b64 = window.AERO_MODELS && window.AERO_MODELS[key];
+      if (!b64) { reject(new Error('model data missing')); return; }
+      const bin = atob(b64), buf = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      // textures decode through plain <img> elements here, which every host allows
+      const cib = window.createImageBitmap;
+      try { window.createImageBitmap = undefined; } catch (e) {}
+      try { new T.GLTFLoader().parse(buf.buffer, '', resolve, reject); }
+      finally { try { window.createImageBitmap = cib; } catch (e) {} }
+    };
+    document.head.appendChild(tag);
+  });
+}
 function loadModel(key) {
   if (!modelCache[key]) modelCache[key] = new Promise((resolve, reject) => {
     if (!T.GLTFLoader) { reject(new Error('GLTFLoader did not load')); return; }
-    new T.GLTFLoader().load(CFG.models[key].file, g => {
-      g.scene.traverse(o => {
-        if (!o.isMesh) return;
-        o.castShadow = true;
-        if (CFG.models[key].tint && o.material && genMats.indexOf(o.material) < 0) { o.material.userData.base = o.material.color.clone(); genMats.push(o.material); }
-      });
-      applyPaint();
-      resolve(g.scene);
-    }, undefined, reject);
-  });
+    new T.GLTFLoader().load(CFG.models[key].file, resolve, undefined, () => loadEmbedded(key).then(resolve, reject));
+  }).then(g => prepareModel(key, g));
   return modelCache[key];
 }
 function fitModel(src, spec) {
