@@ -898,8 +898,8 @@ resize();
 // ---------------------------------------------------------------------
 // AR (WebXR): find the desk with hit-testing, tap to open, tap/drag to steer
 // ---------------------------------------------------------------------
-const BUILD = 2;
-const xr = { session: null, hitSource: null, noHitTest: false, starting: false, hasHit: false, hitPos: new T.Vector3(), pressed: false, steer: null, skip: null, viewPos: new T.Vector3(), lostAt: 0 };
+const BUILD = 3;
+const xr = { session: null, hitSource: null, noHitTest: false, starting: false, hasHit: false, assumed: false, lastReal: 0, hitPos: new T.Vector3(), pressed: false, steer: null, skip: null, viewPos: new T.Vector3(), lostAt: 0 };
 const ui = $('ui'), bAR = $('bAR');
 
 async function detectAR() {
@@ -939,35 +939,39 @@ function explainARError(err, stage) {
   noteEl.textContent = 'Details (build ' + BUILD + '): failed while ' + stage + '. ' + name + ': ' + msg;
 }
 
+function withTimeout(promise, ms, what) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(what + ' took longer than ' + ms / 1000 + ' s')), ms))]);
+}
+
 async function startAR() {
   if (xr.starting) return;
   xr.starting = true;
   Sound.init();
   let stage = 'requesting the session', session = null;
   try {
+    setHint('Starting AR: asking for the camera', 0);
     session = await requestARSession();
     stage = 'connecting the renderer';
+    setHint('Starting AR: connecting the renderer', 0);
     renderer.xr.setReferenceSpaceType('local');
-    await renderer.xr.setSession(session);
+    await withTimeout(renderer.xr.setSession(session), 8000, 'Connecting the renderer');
     xr.session = session;
     session.addEventListener('end', endAR);
     session.addEventListener('selectstart', e => { xr.steer = e.inputSource; xr.pressed = true; Sound.init(); });
     session.addEventListener('selectend', e => { if (xr.steer === e.inputSource) xr.steer = null; if (xr.skip === e.inputSource) xr.skip = null; });
+    // Switch to see-through drawing straight away, before anything else can stall.
     document.body.classList.add('ar');
     deskWood.visible = false; occluder.visible = true; shadowCatcher.visible = true;
     scene.background = null; scene.fog = null;
     bAR.textContent = 'Exit AR'; noteEl.textContent = '';
-    xr.lostAt = time;
+    xr.lostAt = time; xr.lastReal = time; xr.noHitTest = false; xr.hitSource = null;
     resetGame();
-    // Surface detection is a bonus: without it the pit goes on an assumed desk plane.
-    try {
-      const viewer = await session.requestReferenceSpace('viewer');
-      xr.hitSource = await session.requestHitTestSource({ space: viewer });
-      xr.noHitTest = false;
-    } catch (e) {
-      xr.hitSource = null; xr.noHitTest = true;
-      noteEl.textContent = 'This phone did not offer surface detection, so the pit is placed about 40 cm below the phone.';
-    }
+    // Surface detection loads in the background. If it is slow or missing,
+    // the pit can still be placed on an assumed desk plane below the phone.
+    session.requestReferenceSpace('viewer')
+      .then(viewer => session.requestHitTestSource({ space: viewer }))
+      .then(src => { if (xr.session === session) xr.hitSource = src; else { try { src.cancel(); } catch (e) {} } })
+      .catch(() => { if (xr.session === session) xr.noHitTest = true; });
   } catch (e) {
     if (session) { try { await session.end(); } catch (err) {} }
     explainARError(e, stage);
@@ -977,7 +981,7 @@ async function startAR() {
 
 function endAR() {
   if (xr.hitSource) { try { xr.hitSource.cancel(); } catch (e) {} }
-  xr.session = null; xr.hitSource = null; xr.noHitTest = false; xr.steer = null; xr.skip = null; xr.hasHit = false;
+  xr.session = null; xr.hitSource = null; xr.noHitTest = false; xr.steer = null; xr.skip = null; xr.hasHit = false; xr.assumed = false;
   reticle.visible = false;
   document.body.classList.remove('ar');
   deskWood.visible = true; occluder.visible = false; shadowCatcher.visible = false;
@@ -1007,22 +1011,24 @@ function updateXR(frame) {
       }
     }
   }
-  if (!xr.hitSource && xr.noHitTest && vp) {
-    // no surface detection: assume the desk is 40 cm below the phone
+  if (xr.hasHit) xr.lastReal = time;
+  xr.assumed = false;
+  if (!xr.hasHit && vp && (xr.noHitTest || time - xr.lastReal > 6)) {
+    // no surface found: assume the desk is 40 cm below the phone
     const m = vp.transform.matrix, o = vp.transform.position, dy = -m[9];
     if (dy < -0.15) {
       const t = -0.4 / dy;
       if (t < 2.5) {
         xr.hitPos.set(o.x - m[8] * t, o.y - 0.4, o.z - m[10] * t);
         reticle.matrix.makeTranslation(xr.hitPos.x, xr.hitPos.y, xr.hitPos.z);
-        xr.hasHit = true; xr.lostAt = time;
+        xr.hasHit = true; xr.assumed = true;
       }
     }
   }
   reticle.visible = game.state === 'idle' && xr.hasHit;
   if (game.state === 'idle' && !hintUntil) {
-    const want = xr.noHitTest ? 'Hold the phone about 40 cm above the desk, aim the ring, then tap'
-      : time - xr.lostAt > 2.5 ? 'Move the phone slowly over the desk until a ring appears' : idleHint();
+    const want = xr.assumed ? 'No surface found. Hold the phone about 40 cm above the desk, aim the ring, then tap'
+      : !xr.hasHit ? 'Point the phone down at the desk and move it slowly until a ring appears' : idleHint();
     if (hintEl.textContent !== want) setHint(want, 0);
   }
 
@@ -1201,10 +1207,21 @@ function tick(ms, frame) {
   if (!(dt > 0)) dt = 1 / 60;
   dt = Math.min(dt, 0.05);
   time += dt;
-  if (frame && xr.session) updateXR(frame);
-  update(dt);
-  renderer.render(scene, camera);
+  try {
+    if (frame && xr.session) updateXR(frame);
+    update(dt);
+    renderer.render(scene, camera);
+  } catch (e) { showError('frame', e); }
 }
+
+let errorShown = false;
+function showError(where, e) {
+  if (errorShown) return;
+  errorShown = true;
+  noteEl.textContent = 'Script error (build ' + BUILD + ', ' + where + '): ' + ((e && e.message) || e);
+}
+window.addEventListener('error', e => showError('page', e.error || e.message));
+window.addEventListener('unhandledrejection', e => showError('promise', e.reason));
 
 setHint(idleHint(), 0);
 detectAR();
