@@ -46,6 +46,7 @@ h2{font:500 13px/1 var(--display);letter-spacing:.14em;text-transform:uppercase;
 .row.sel .lab{color:var(--accent)}
 .lab{font-weight:600;font-size:14px}
 .opts{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.opts button.gen::after{content:" \2726"}
 .opts button{padding:0 4px;font-size:13.5px}
 #slots{display:flex;flex-direction:column;gap:5px}
 #paint{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
@@ -100,6 +101,7 @@ h2{font:500 13px/1 var(--display);letter-spacing:.14em;text-transform:uppercase;
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script>
 (function () {
 'use strict';
@@ -136,14 +138,19 @@ const CFG = {
     { name: 'Orchid',  primary: '#6d3fa0', secondary: '#c9ccd6', glow: '#ff6ad5' }
   ],
   slots: {
-    helmet:    ['Visor', 'Crest', 'Halo'],
+    helmet:    ['Visor', 'Crest', 'Halo', 'Scout'],
     chest:     ['Wingplate', 'Monocoque', 'Louver'],
     shoulders: ['Cap', 'Blade', 'Layered'],
     arms:      ['Slim', 'Rail', 'Pod'],
     legs:      ['Runner', 'Strider', 'Lifter'],
     back:      ['Clean', 'Turbines', 'Fins']
   },
-  start: { helmet: 0, chest: 0, shoulders: 1, arms: 1, legs: 1, back: 2, finish: 'Gloss', preset: 0 },
+  // Generated 3D models (GLB files next to this page). height = size in metres, y = centre height,
+  // yaw = turn to face forward, tint = multiply its texture by the Plates colour.
+  models: {
+    helmetScout: { file: 'models/helmet-scout.glb', height: 0.33, y: 1.7, z: 0.005, yaw: 0, tint: true }
+  },
+  start: { helmet: 3, chest: 0, shoulders: 1, arms: 1, legs: 1, back: 2, finish: 'Gloss', preset: 0 },
   ar: { deskScale: 1 / 6, floorDrop: 1.2, deskDrop: 0.4 },
   glow: { base: 1.5, flash: 2.5 },
   audio: { volume: 0.3 }
@@ -153,7 +160,7 @@ const $ = id => document.getElementById(id);
 const toastEl = $('toast'), noteEl = $('note'), hintText = $('hintText');
 if (!window.THREE) { toastEl.textContent = 'Three.js did not load. Check your connection and reload.'; return; }
 const T = THREE;
-const BUILD = 1;
+const BUILD = 2;
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const C = hex => new T.Color(hex).convertSRGBToLinear();
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -242,6 +249,7 @@ function applyPaint() {
   M.secondary.color.copy(C(design.secondary));
   M.glow.emissive.copy(C(design.glow));
   M.visor.emissive.copy(C(design.glow));
+  genMats.forEach(m => m.color.copy(m.userData.base).multiply(C(design.primary)));
   const f = CFG.finishes[design.finish];
   M.primary.metalness = f.metalness; M.primary.roughness = f.roughness;
   M.primary.clearcoat = f.clearcoat; M.primary.clearcoatRoughness = 0.12;
@@ -377,11 +385,45 @@ function bilateral(make) {
 }
 
 // ---------------------------------------------------------------------
+// Generated models: loaded once, then cloned onto the body
+// ---------------------------------------------------------------------
+const modelCache = {}, genMats = [];
+function loadModel(key) {
+  if (!modelCache[key]) modelCache[key] = new Promise((resolve, reject) => {
+    if (!T.GLTFLoader) { reject(new Error('GLTFLoader did not load')); return; }
+    new T.GLTFLoader().load(CFG.models[key].file, g => {
+      g.scene.traverse(o => {
+        if (!o.isMesh) return;
+        o.castShadow = true;
+        if (CFG.models[key].tint && o.material && genMats.indexOf(o.material) < 0) { o.material.userData.base = o.material.color.clone(); genMats.push(o.material); }
+      });
+      applyPaint();
+      resolve(g.scene);
+    }, undefined, reject);
+  });
+  return modelCache[key];
+}
+function fitModel(src, spec) {
+  const obj = src.clone(true), box = new T.Box3().setFromObject(obj), size = box.getSize(V(0, 0, 0)), c = box.getCenter(V(0, 0, 0));
+  const spin = new T.Group(), wrap = new T.Group();
+  obj.position.sub(c);
+  spin.add(obj); spin.rotation.y = spec.yaw || 0; spin.scale.setScalar(spec.height / size.y);
+  wrap.add(spin); wrap.position.set(spec.x || 0, spec.y, spec.z || 0);
+  return wrap;
+}
+
+// ---------------------------------------------------------------------
 // Part catalogue. Each builder returns a list of units for one variant.
 // ---------------------------------------------------------------------
 const BUILD_PART = {
   helmet(v) {
     const h = J.head, c = V(h.x, h.y + 0.006, h.z), us = [], dome = [], face = [];
+    if (v === 3) {            // Scout: a generated 3D model
+      const holder = new T.Group(), u = unit(V(0, h.y, 0), [holder], { dir: V(0, 1, 0.1) });
+      loadModel('helmetScout').then(src => holder.add(fitModel(src, CFG.models.helmetScout)))
+        .catch(() => { toast('The Scout helmet model could not be loaded, so a Visor helmet is shown instead.'); if (design.parts.helmet === 3) { setPart('helmet', 0); refreshChips(); } });
+      return [u];
+    }
     const RX = 0.104, RY = 0.127, RZ = 0.122, up = (k) => [RX + k, RY + k, RZ + k];
     if (v === 0) {            // Visor: smooth dome, one wide glass band
       dome.push(ell(c, RX, RY, RZ, M.primary), ell(V(0, c.y + 0.012, c.z - 0.01), 0.022, RY + 0.004, RZ + 0.003, M.secondary));
@@ -691,7 +733,7 @@ function refreshChips() {
     const lab = document.createElement('span'); lab.className = 'lab'; lab.textContent = cap(slot);
     const opts = document.createElement('div'); opts.className = 'opts';
     CFG.slots[slot].forEach((name, v) => {
-      const b = document.createElement('button'); b.type = 'button'; b.id = 'opt-' + slot + '-' + v; b.textContent = name; b.dataset.slot = slot; b.dataset.v = v;
+      const b = document.createElement('button'); b.type = 'button'; b.id = 'opt-' + slot + '-' + v; b.textContent = name; b.dataset.slot = slot; b.dataset.v = v; if (v > 2) b.className = 'gen';
       b.addEventListener('click', () => { Sound.init(); if (design.parts[slot] !== v) setPart(slot, v); focusSlot(slot); refreshChips(); });
       opts.appendChild(b);
     });
@@ -1005,7 +1047,7 @@ function tick(ms, frame) {
   renderer.setAnimationLoop(tick);
 })();
 
-window.AERO = { CFG, design, slots, view, xr, setPart, setApart, focusSlot };
+window.AERO = { CFG, design, slots, view, xr, setPart, setApart, focusSlot, genMats };
 })();
 </script>
 </body>
