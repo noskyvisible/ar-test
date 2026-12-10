@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aeroframe armour lab</title>
+<meta name="claude:search" content="Aeroframe armour lab is a 3D builder for an original powered-armour suit. Pick a helmet, chest, shoulders, arms, legs and back unit, choose paint, trim, light colours and a finish, then watch the plates fly apart and lock back together. Drag to turn the suit, tap a part to change it, and on Android Chrome or a Quest headset stand it in your room with AR. Dark hangar look with a sleek aerospace suit on a lit platform.">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&amp;family=Saira+Condensed:wght@500;700&amp;display=swap" rel="stylesheet">
+<style>
+:root{ /* layout: full-bleed 3D stage, builder panel docked right (desktop) or as a bottom sheet (phone). One dusk-hangar world, single theme by choice. */
+  --bg1:#232c3d; --bg2:#0d1118; --panel:rgba(19,25,36,.9); --ink:#eef2f7; --dim:#9eabbd; --accent:#ff8a4c; --line:rgba(255,255,255,.13); --chip:rgba(255,255,255,.07);
+  --display:"Saira Condensed","Arial Narrow",system-ui,sans-serif; --body:"Barlow",system-ui,-apple-system,"Segoe UI",sans-serif;
+  color-scheme:dark }
+html,body{height:100%;margin:0;background:radial-gradient(120% 90% at 50% 30%,var(--bg1),var(--bg2));color:var(--ink);font:400 15px/1.4 var(--body);overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+button{font:500 14px/1 var(--body);color:var(--ink);background:var(--chip);border:1px solid var(--line);border-radius:8px;min-height:40px;padding:0 12px;cursor:pointer}
+button:hover{border-color:rgba(255,255,255,.4)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button[aria-pressed="true"]{background:var(--accent);border-color:transparent;color:#1d0f06;font-weight:600}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+</style>
+<canvas id="c"></canvas>
+
+<style>
+#ui{position:fixed;inset:0;pointer-events:none}
+#hint{position:absolute;left:16px;top:16px;max-width:min(60%,360px);color:var(--dim);font-size:13.5px;text-shadow:0 1px 8px rgba(0,0,0,.8)}
+#hint b{display:block;font:700 30px/1 var(--display);letter-spacing:.08em;color:var(--ink);margin-bottom:4px}
+#toast{position:absolute;left:50%;top:16px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:9px 16px;font-weight:500;max-width:86%;text-align:center}
+#toast:empty{display:none}
+#panel{position:absolute;right:16px;top:16px;bottom:16px;width:330px;box-sizing:border-box;background:var(--panel);border:1px solid var(--line);border-radius:14px;pointer-events:auto;display:flex;flex-direction:column;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);touch-action:pan-y}
+#phead{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#phead h1{font:700 19px/1 var(--display);letter-spacing:.1em;margin:0;text-transform:uppercase}
+#pacts{display:flex;gap:6px;flex-wrap:wrap}
+#pbody{overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:14px}
+#panel.shut #pbody{display:none}
+#panel.shut{bottom:auto}
+h2{font:500 13px/1 var(--display);letter-spacing:.14em;text-transform:uppercase;color:var(--dim);margin:0 0 8px}
+.row{display:grid;grid-template-columns:78px 1fr;gap:8px;align-items:center;padding:3px 0;border-radius:8px}
+.row.sel .lab{color:var(--accent)}
+.lab{font-weight:600;font-size:14px}
+.opts{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.opts button{padding:0 4px;font-size:13.5px}
+#slots{display:flex;flex-direction:column;gap:5px}
+#paint{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#paint label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--dim)}
+#paint input{width:100%;height:38px;padding:0;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer}
+#presets,#finishes,#acts{display:flex;gap:6px;flex-wrap:wrap}
+#presets button{display:flex;align-items:center;gap:7px}
+#presets i{width:14px;height:14px;border-radius:50%;border:1px solid rgba(255,255,255,.35)}
+#acts button{flex:1 1 46%}
+#bAR{background:var(--accent);color:#1d0f06;border-color:transparent;font-weight:600}
+#note{color:var(--dim);font-size:12.5px}
+@media (max-width:760px){
+  #panel{left:8px;right:8px;top:auto;bottom:8px;width:auto;max-height:46%}
+  #hint{max-width:72%}
+  #hint b{font-size:24px}
+}
+</style>
+<div id="ui">
+  <div id="hint"><b>AEROFRAME</b><span id="hintText">Drag to turn the suit. Tap a part to change it.</span></div>
+  <div id="toast" role="status"></div>
+  <section id="panel" aria-label="Armour builder">
+    <div id="phead">
+      <h1>Armour lab</h1>
+      <div id="pacts">
+        <button id="bSize" type="button" hidden>Desk size</button>
+        <button id="bAR" type="button" hidden>View in AR</button>
+        <button id="bToggle" type="button" aria-expanded="true">Hide</button>
+      </div>
+    </div>
+    <div id="pbody">
+      <div><h2>Parts</h2><div id="slots"></div></div>
+      <div><h2>Paint</h2>
+        <div id="paint">
+          <label for="cPrimary">Plates<input id="cPrimary" type="color" value="#dfe5ec"></label>
+          <label for="cSecondary">Trim<input id="cSecondary" type="color" value="#3a424d"></label>
+          <label for="cGlow">Lights<input id="cGlow" type="color" value="#4fd8ff"></label>
+        </div>
+      </div>
+      <div><h2>Colour sets</h2><div id="presets"></div></div>
+      <div><h2>Finish</h2><div id="finishes"></div></div>
+      <div><h2>Workshop</h2>
+        <div id="acts">
+          <button id="bApart" type="button">Take apart</button>
+          <button id="bRandom" type="button">Surprise me</button>
+          <button id="bWhole" type="button">Whole suit view</button>
+          <button id="bSound" type="button" aria-pressed="false">Sound off</button>
+        </div>
+      </div>
+      <div id="note"></div>
+    </div>
+  </section>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+'use strict';
+
+// =====================================================================
+// CFG — every tunable lives here. Distances are metres, times seconds.
+// =====================================================================
+const CFG = {
+  view: { fov: 36, dist: 4.0, minDist: 1.3, maxDist: 8, polar: 1.4, azimuth: 0.5, autoRotate: 0.1, wholeY: 0.98 },
+  assemble: {
+    distance: 0.6,        // how far plates sit from the body when taken apart
+    plateTime: 0.6,       // seconds for one plate to fly home
+    stagger: 0.035,       // delay between plates, feet first
+    swapStagger: 0.06,
+    tilt: 0.9             // radians of spin on a plate while it is away
+  },
+  focus: {                // where the camera looks when you pick a slot: height, zoom, turn (null = keep)
+    helmet: { y: 1.68, zoom: 0.42, az: null }, chest: { y: 1.28, zoom: 0.55, az: null },
+    shoulders: { y: 1.46, zoom: 0.5, az: null }, arms: { y: 1.15, zoom: 0.6, az: null },
+    legs: { y: 0.5, zoom: 0.7, az: null }, back: { y: 1.3, zoom: 0.6, az: Math.PI + 0.5 }
+  },
+  finishes: {
+    Gloss:   { metalness: 0.25, roughness: 0.2,  clearcoat: 1,   trimRough: 0.35 },
+    Satin:   { metalness: 0.5,  roughness: 0.42, clearcoat: 0.2, trimRough: 0.45 },
+    Brushed: { metalness: 1,    roughness: 0.34, clearcoat: 0,   trimRough: 0.4 },
+    Matte:   { metalness: 0.05, roughness: 0.8,  clearcoat: 0,   trimRough: 0.7 },
+    Mirror:  { metalness: 1,    roughness: 0.06, clearcoat: 0,   trimRough: 0.2 }
+  },
+  presets: [
+    { name: 'Glacier', primary: '#dfe5ec', secondary: '#3a424d', glow: '#4fd8ff' },
+    { name: 'Dusk',    primary: '#27365e', secondary: '#b4703c', glow: '#ffb45a' },
+    { name: 'Moss',    primary: '#5d6b3f', secondary: '#d8cfae', glow: '#c8ff5a' },
+    { name: 'Signal',  primary: '#f0672a', secondary: '#2a2d33', glow: '#ffffff' },
+    { name: 'Orchid',  primary: '#6d3fa0', secondary: '#c9ccd6', glow: '#ff6ad5' }
+  ],
+  slots: {
+    helmet:    ['Visor', 'Crest', 'Halo'],
+    chest:     ['Wingplate', 'Monocoque', 'Louver'],
+    shoulders: ['Cap', 'Blade', 'Layered'],
+    arms:      ['Slim', 'Rail', 'Pod'],
+    legs:      ['Runner', 'Strider', 'Lifter'],
+    back:      ['Clean', 'Turbines', 'Fins']
+  },
+  start: { helmet: 0, chest: 0, shoulders: 1, arms: 1, legs: 1, back: 2, finish: 'Gloss', preset: 0 },
+  ar: { deskScale: 1 / 6, floorDrop: 1.2, deskDrop: 0.4 },
+  glow: { base: 1.5, flash: 2.5 },
+  audio: { volume: 0.3 }
+};
+
+const $ = id => document.getElementById(id);
+const toastEl = $('toast'), noteEl = $('note'), hintText = $('hintText');
+if (!window.THREE) { toastEl.textContent = 'Three.js did not load. Check your connection and reload.'; return; }
+const T = THREE;
+const BUILD = 1;
+const V = (x, y, z) => new T.Vector3(x, y, z);
+const C = hex => new T.Color(hex).convertSRGBToLinear();
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+const Y_AXIS = V(0, 1, 0), Z_AXIS = V(0, 0, 1);
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---------------------------------------------------------------------
+// Renderer, scene, lights
+// ---------------------------------------------------------------------
+const canvas = $('c');
+let renderer;
+try {
+  const attrs = { alpha: true, antialias: true, depth: true, stencil: true, premultipliedAlpha: true, xrCompatible: true };
+  let ctx = null;
+  try { ctx = canvas.getContext('webgl2', attrs) || canvas.getContext('webgl', attrs); } catch (err) { ctx = null; }
+  renderer = ctx ? new T.WebGLRenderer({ canvas, context: ctx, antialias: true, alpha: true }) : new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+} catch (e) { toastEl.textContent = 'This browser could not start WebGL, so the suit cannot be drawn.'; return; }
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputEncoding = T.sRGBEncoding;
+renderer.toneMapping = T.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.9;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+
+const scene = new T.Scene();
+const camera = new T.PerspectiveCamera(CFG.view.fov, 1, 0.02, 60);
+
+// A small studio of light panels, baked into reflections for the metal and paint.
+(function makeStudio() {
+  const s = new T.Scene();
+  const skyGeo = new T.SphereGeometry(12, 32, 16);
+  const col = [], p = skyGeo.attributes.position, top = new T.Color(0.55, 0.62, 0.74), bot = new T.Color(0.05, 0.06, 0.08), tmp = new T.Color();
+  for (let i = 0; i < p.count; i++) { tmp.copy(bot).lerp(top, clamp(p.getY(i) / 12 * 0.5 + 0.5, 0, 1)); col.push(tmp.r, tmp.g, tmp.b); }
+  skyGeo.setAttribute('color', new T.Float32BufferAttribute(col, 3));
+  s.add(new T.Mesh(skyGeo, new T.MeshBasicMaterial({ vertexColors: true, side: T.BackSide })));
+  const panel = (w, h, x, y, z, r, g, b) => {
+    const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ color: new T.Color(r, g, b), side: T.DoubleSide }));
+    m.position.set(x, y, z); m.lookAt(0, 1, 0); s.add(m);
+  };
+  panel(5, 3, 0, 7, 3, 4.5, 4.5, 4.5);          // overhead key
+  panel(1.2, 7, -6, 2, 1, 3.5, 4.2, 5.6);       // cool strip left
+  panel(1.2, 7, 6, 2, -1, 5.6, 4.2, 3.2);     // warm strip right
+  panel(6, 1.5, 0, 1, -7, 3, 3.4, 4);     // back rim
+  panel(8, 8, 0, -4, 0, 0.5, 0.5, 0.55);  // floor bounce
+  const pm = new T.PMREMGenerator(renderer);
+  scene.environment = pm.fromScene(s, 0.04).texture;
+  pm.dispose();
+})();
+
+scene.add(new T.HemisphereLight(0xdfe8ff, 0x1a1d24, 0.35));
+
+// `stage` holds the suit and its platform. In AR it is moved to the spot you tap and scaled.
+const stage = new T.Group();
+scene.add(stage);
+const sun = new T.DirectionalLight(0xffffff, 0.75);
+sun.position.set(1.6, 4.2, 2.4);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.01;
+stage.add(sun, sun.target);
+sun.target.position.set(0, 0.9, 0);
+function fitShadow(scale) {
+  const c = sun.shadow.camera, r = 1.7 * scale;
+  c.left = -r; c.right = r; c.top = r; c.bottom = -r; c.near = 0.5 * scale; c.far = 9 * scale;
+  c.updateProjectionMatrix();
+}
+fitShadow(1);
+
+// ---------------------------------------------------------------------
+// Materials: plates, trim, lights, visor glass, undersuit
+// ---------------------------------------------------------------------
+const M = {
+  primary: new T.MeshPhysicalMaterial({ side: T.DoubleSide, envMapIntensity: 1.1 }),
+  secondary: new T.MeshStandardMaterial({ side: T.DoubleSide, metalness: 0.85, roughness: 0.38, envMapIntensity: 1.1 }),
+  glow: new T.MeshStandardMaterial({ color: 0x050505, roughness: 0.4, emissiveIntensity: CFG.glow.base, side: T.DoubleSide }),
+  visor: new T.MeshPhysicalMaterial({ color: C('#05080b'), metalness: 1, roughness: 0.08, emissiveIntensity: 0.3, side: T.DoubleSide }),
+  dark: new T.MeshStandardMaterial({ color: C('#0b0d10'), metalness: 0.6, roughness: 0.45, side: T.DoubleSide }),
+  under: new T.MeshStandardMaterial({ color: C('#15181d'), metalness: 0.15, roughness: 0.8 })
+};
+const design = { primary: '', secondary: '', glow: '', finish: CFG.start.finish, parts: {} };
+
+function applyPaint() {
+  M.primary.color.copy(C(design.primary));
+  M.secondary.color.copy(C(design.secondary));
+  M.glow.emissive.copy(C(design.glow));
+  M.visor.emissive.copy(C(design.glow));
+  const f = CFG.finishes[design.finish];
+  M.primary.metalness = f.metalness; M.primary.roughness = f.roughness;
+  M.primary.clearcoat = f.clearcoat; M.primary.clearcoatRoughness = 0.12;
+  M.secondary.roughness = f.trimRough;
+}
+
+// ---------------------------------------------------------------------
+// Shape helpers. The body faces +Z, the wearer's right side is +X.
+// ---------------------------------------------------------------------
+const tmpA = V(0, 0, 0);
+function mark(m) { m.castShadow = true; return m; }
+// A curved plate wrapped part-way round a limb. prof = [[t along limb 0..1, radius], ...],
+// phiC = which way the middle of the plate faces (0 front, PI/2 outer side, PI back).
+function sampleProf(prof, t) {
+  if (t <= prof[0][0]) return prof[0][1];
+  for (let i = 1; i < prof.length; i++) if (t <= prof[i][0]) {
+    const a = prof[i - 1], b = prof[i], k = (t - a[0]) / (b[0] - a[0]), e = k * k * (3 - 2 * k);
+    return a[1] + (b[1] - a[1]) * (0.5 * k + 0.5 * e);
+  }
+  return prof[prof.length - 1][1];
+}
+const pill = x => 1 - Math.pow(2 * x - 1, 4);
+// o.crown: how far the plate's edges tuck in toward the body; o.taper: [width at bottom, width at top]; o.sweep: lean of the plate round the limb.
+function shell(pLow, pHigh, prof, phiC, phiLen, mat, zScale, o) {
+  o = o || {};
+  const L = pLow.distanceTo(pHigh), rows = 14, full = phiLen > 6.2, cols = Math.max(6, Math.round(phiLen * 7));
+  const crown = full || mat === M.glow ? 0 : (o.crown === undefined ? 0.009 : o.crown);
+  const w0 = o.taper ? o.taper[0] : 1, w1 = o.taper ? o.taper[1] : 1, sweep = o.sweep || 0;
+  const a = prof[0][0], b = prof[prof.length - 1][0], pos = [], idx = [];
+  for (let j = 0; j <= rows; j++) {
+    const t = j / rows, tt = a + (b - a) * t, r = sampleProf(prof, tt), len = phiLen * (w0 + (w1 - w0) * t), c = phiC + sweep * (t - 0.5);
+    for (let i = 0; i <= cols; i++) {
+      const u = i / cols, phi = c + (u - 0.5) * len, rr = r - crown * (1 - pill(u) * pill(t));
+      pos.push(rr * Math.sin(phi), tt * L, rr * Math.cos(phi));
+    }
+  }
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const p0 = j * (cols + 1) + i, p1 = p0 + 1, p2 = p0 + cols + 1, p3 = p2 + 1;
+    idx.push(p0, p1, p2, p1, p3, p2);
+  }
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  const m = mark(new T.Mesh(g, mat));
+  m.position.copy(pLow);
+  m.quaternion.setFromUnitVectors(Y_AXIS, tmpA.copy(pHigh).sub(pLow).normalize());
+  if (zScale) m.scale.z = zScale;
+  return m;
+}
+function tube(pLow, pHigh, rLow, rHigh, mat) {
+  const m = mark(new T.Mesh(new T.CylinderGeometry(rHigh, rLow, pLow.distanceTo(pHigh), 18), mat));
+  m.position.copy(pLow).add(pHigh).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(Y_AXIS, tmpA.copy(pHigh).sub(pLow).normalize());
+  return m;
+}
+function ell(pos, rx, ry, rz, mat) {
+  const m = mark(new T.Mesh(new T.SphereGeometry(1, 26, 18), mat));
+  m.position.copy(pos); m.scale.set(rx, ry, rz);
+  return m;
+}
+// Part of an ellipsoid. Angles follow the sphere: phi runs round the head, theta from the crown down.
+function sph(pos, rx, ry, rz, mat, phiLen, th0, thLen) {
+  const m = mark(new T.Mesh(new T.SphereGeometry(1, 28, 14, Math.PI / 2 - phiLen / 2, phiLen, th0, thLen), mat));
+  m.position.copy(pos); m.scale.set(rx, ry, rz);
+  return m;
+}
+function box(pos, w, h, d, mat) { const m = mark(new T.Mesh(new T.BoxGeometry(w, h, d), mat)); m.position.copy(pos); return m; }
+function disc(pos, r, h, mat, axis) {
+  const m = mark(new T.Mesh(new T.CylinderGeometry(r, r, h, 24), mat));
+  m.position.copy(pos);
+  if (axis === 'x') m.rotation.z = Math.PI / 2; else if (axis === 'z') m.rotation.x = Math.PI / 2;
+  return m;
+}
+function ring(pos, R, t, mat, zScale) {
+  const m = mark(new T.Mesh(new T.TorusGeometry(R, t, 10, 40).rotateX(Math.PI / 2), mat));
+  m.position.copy(pos); if (zScale) m.scale.z = zScale;
+  return m;
+}
+function fin(points, thick, mat) {
+  const s = new T.Shape();
+  points.forEach((p, i) => i ? s.lineTo(p[0], p[1]) : s.moveTo(p[0], p[1]));
+  const g = new T.ExtrudeGeometry(s, { depth: thick, bevelEnabled: true, bevelThickness: thick * 0.3, bevelSize: thick * 0.3, bevelSegments: 2 });
+  g.translate(0, 0, -thick / 2);
+  return mark(new T.Mesh(g, mat));
+}
+const mid = (a, b) => a.clone().add(b).multiplyScalar(0.5);
+
+// Joints of the right side of the body.
+const J = {
+  hip: V(0.105, 0.96, 0), knee: V(0.12, 0.5, 0.015), ankle: V(0.128, 0.09, 0),
+  shoulder: V(0.248, 1.475, 0), elbow: V(0.302, 1.17, -0.015), wrist: V(0.338, 0.885, 0.035),
+  hand: V(0.35, 0.815, 0.055), head: V(0, 1.715, 0.006)
+};
+const TORSO = [[0.86, 0.14], [0.93, 0.17], [1.0, 0.162], [1.08, 0.138], [1.18, 0.156], [1.3, 0.2], [1.42, 0.216], [1.5, 0.19], [1.545, 0.1], [1.57, 0.058], [1.64, 0.054]];
+const TORSO_Z = 0.62;
+function torsoR(y) {
+  for (let i = 1; i < TORSO.length; i++) if (y <= TORSO[i][0]) {
+    const a = TORSO[i - 1], b = TORSO[i], t = clamp((y - a[0]) / (b[0] - a[0]), 0, 1);
+    return a[1] + (b[1] - a[1]) * t;
+  }
+  return TORSO[TORSO.length - 1][1];
+}
+// A plate that hugs the torso between two heights, standing off by gap0 (bottom) to gap1 (top).
+function torsoShell(y0, y1, gap0, gap1, phiC, phiLen, mat, o) {
+  const prof = [], n = 10;
+  for (let i = 0; i <= n; i++) { const t = i / n; prof.push([t, torsoR(y0 + (y1 - y0) * t) + gap0 + (gap1 - gap0) * t]); }
+  return shell(V(0, y0, 0), V(0, y1, 0), prof, phiC, phiLen, mat, TORSO_Z, o);
+}
+
+// ---------------------------------------------------------------------
+// Units: one or more meshes that fly off and lock on together
+// ---------------------------------------------------------------------
+function unit(centre, items, opt) {
+  const obj = new T.Group(), inner = new T.Group();
+  inner.position.copy(centre).multiplyScalar(-1);
+  items.forEach(m => inner.add(m));
+  obj.add(inner);
+  let dir;
+  if (opt && opt.dir) dir = opt.dir.clone();
+  else {
+    dir = V(centre.x, (centre.y - 1.0) * 0.45, centre.z);
+    if (Math.hypot(dir.x, dir.z) < 0.08) dir.z += centre.z < -0.02 ? -0.6 : 0.6;
+  }
+  dir.normalize();
+  return { obj, centre: centre.clone(), dir, axis: V(dir.z, 0.35, -dir.x).normalize(), k: 0, target: 1, wait: 0, retire: false, locked: false, pop: 0, mirror: false };
+}
+// Build something for the right side, then again mirrored for the left.
+function bilateral(make) {
+  const out = [];
+  [false, true].forEach(mirror => make().forEach(u => { u.mirror = mirror; out.push(u); }));
+  return out;
+}
+
+// ---------------------------------------------------------------------
+// Part catalogue. Each builder returns a list of units for one variant.
+// ---------------------------------------------------------------------
+const BUILD_PART = {
+  helmet(v) {
+    const h = J.head, c = V(h.x, h.y + 0.006, h.z), us = [], dome = [], face = [];
+    const RX = 0.104, RY = 0.127, RZ = 0.122, up = (k) => [RX + k, RY + k, RZ + k];
+    if (v === 0) {            // Visor: smooth dome, one wide glass band
+      dome.push(ell(c, RX, RY, RZ, M.primary), ell(V(0, c.y + 0.012, c.z - 0.01), 0.022, RY + 0.004, RZ + 0.003, M.secondary));
+      dome.push(disc(V(0.101, h.y - 0.005, h.z - 0.005), 0.027, 0.016, M.secondary, 'x'), disc(V(-0.101, h.y - 0.005, h.z - 0.005), 0.027, 0.016, M.secondary, 'x'));
+      face.push(sph(c, ...up(0.004), M.visor, 2.5, 1.2, 0.42));
+      face.push(sph(c, ...up(0.006), M.glow, 2.5, 1.63, 0.028));
+      face.push(sph(c, ...up(0.005), M.secondary, 2.1, 1.74, 0.85));
+    } else if (v === 1) {     // Crest: ridge over the top, single offset lens
+      dome.push(ell(c, RX, RY, RZ, M.primary));
+      dome.push(ell(V(0, h.y + 0.018, h.z - 0.012), 0.01, RY + 0.02, RZ + 0.022, M.secondary));
+      face.push(sph(c, ...up(0.003), M.dark, 2.3, 1.0, 0.95));
+      face.push(disc(V(0.04, h.y + 0.022, h.z + 0.112), 0.027, 0.02, M.secondary, 'z'));
+      face.push(disc(V(0.04, h.y + 0.022, h.z + 0.123), 0.017, 0.005, M.glow, 'z'));
+      face.push(sph(c, ...up(0.005), M.glow, 1.3, 1.5, 0.022));
+      face.push(sph(c, ...up(0.005), M.secondary, 2.0, 2.0, 0.6));
+    } else {                  // Halo: faceless shield with a floating sensor ring
+      dome.push(ell(V(c.x, c.y, c.z - 0.012), RX, RY, RZ + 0.012, M.primary));
+      face.push(sph(c, ...up(0.003), M.visor, 1.9, 0.95, 1.15));
+      const halo = mark(new T.Mesh(new T.TorusGeometry(0.146, 0.006, 8, 56).rotateX(Math.PI / 2 - 0.28), M.glow));
+      halo.position.set(0, h.y + 0.04, h.z - 0.01);
+      dome.push(halo, box(V(0.128, h.y + 0.03, h.z - 0.02), 0.04, 0.011, 0.018, M.secondary), box(V(-0.128, h.y + 0.03, h.z - 0.02), 0.04, 0.011, 0.018, M.secondary));
+      face.push(box(V(0, h.y - 0.1, h.z + 0.084), 0.046, 0.018, 0.028, M.secondary));
+    }
+    face.push(ring(V(0, 1.582, 0), 0.07, 0.018, M.secondary, 0.9));
+    us.push(unit(V(0, h.y + 0.06, 0), dome, { dir: V(0, 1, -0.15) }));
+    us.push(unit(V(0, h.y - 0.03, 0.1), face, { dir: V(0, -0.1, 1) }));
+    return us;
+  },
+
+  chest(v) {
+    const us = [], front = [], abs = [], back = [], belt = [];
+    if (v === 0) {            // Wingplate: two swept chest plates with light along the collarbones
+      front.push(torsoShell(1.25, 1.53, 0.018, 0.03, 0.74, 1.4, M.primary, { taper: [0.62, 1.05], sweep: 0.22, crown: 0.014 }));
+      front.push(torsoShell(1.25, 1.53, 0.018, 0.03, -0.74, 1.4, M.primary, { taper: [0.62, 1.05], sweep: -0.22, crown: 0.014 }));
+      front.push(torsoShell(1.2, 1.5, 0.01, 0.014, 0, 0.5, M.secondary, { taper: [1.6, 0.5], crown: 0.004 }));
+      front.push(torsoShell(1.492, 1.503, 0.032, 0.032, 0.8, 1.0, M.glow), torsoShell(1.492, 1.503, 0.032, 0.032, -0.8, 1.0, M.glow));
+      for (let i = 0; i < 3; i++) abs.push(torsoShell(1.02 + i * 0.066, 1.08 + i * 0.066, 0.012, 0.018, 0, 1.7 + i * 0.25, M.secondary, { taper: [0.9, 1], crown: 0.007 }));
+      abs.push(torsoShell(1.03, 1.3, 0.016, 0.02, 1.85, 1.0, M.primary, { taper: [0.8, 1.1] }), torsoShell(1.03, 1.3, 0.016, 0.02, -1.85, 1.0, M.primary, { taper: [0.8, 1.1] }));
+      back.push(torsoShell(1.1, 1.53, 0.018, 0.028, Math.PI, 2.5, M.primary, { taper: [0.7, 1.05], crown: 0.014 }));
+    } else if (v === 1) {     // Monocoque: one unbroken shell with light seams down the flanks
+      front.push(torsoShell(1.08, 1.535, 0.016, 0.03, 0, 3.0, M.primary, { taper: [0.72, 1.02], crown: 0.014 }));
+      front.push(torsoShell(1.16, 1.48, 0.022, 0.034, 1.02, 0.06, M.glow, { sweep: 0.3 }), torsoShell(1.16, 1.48, 0.022, 0.034, -1.02, 0.06, M.glow, { sweep: -0.3 }));
+      abs.push(torsoShell(0.99, 1.1, 0.01, 0.014, 0, 2.5, M.secondary, { taper: [0.9, 1] }));
+      back.push(torsoShell(1.02, 1.535, 0.016, 0.03, Math.PI, 3.1, M.primary, { taper: [0.75, 1.02], crown: 0.014 }));
+    } else {                  // Louver: overlapping bands like engine vents
+      for (let i = 0; i < 4; i++) {
+        const y = 1.12 + i * 0.102, w = 0.78 + i * 0.075;
+        front.push(torsoShell(y, y + 0.122, 0.01, 0.034, 0, 2.9 * w, M.primary, { taper: [0.96, 1], crown: 0.006 }));
+        front.push(torsoShell(y + 0.108, y + 0.117, 0.037, 0.037, 0.95 * w, 0.5, M.glow), torsoShell(y + 0.108, y + 0.117, 0.037, 0.037, -0.95 * w, 0.5, M.glow));
+        back.push(torsoShell(y, y + 0.122, 0.01, 0.03, Math.PI, 2.8 * w, M.primary, { taper: [0.96, 1], crown: 0.006 }));
+      }
+      abs.push(torsoShell(1.0, 1.12, 0.01, 0.012, 0, 2.2, M.secondary, { taper: [0.9, 1] }));
+    }
+    front.push(ring(V(0, 1.55, 0), 0.1, 0.02, M.secondary, 0.8));
+    back.push(torsoShell(0.98, 1.5, 0.03, 0.036, Math.PI, 0.22, M.secondary, { taper: [0.7, 1], crown: 0.004 }));
+    belt.push(torsoShell(0.905, 0.99, 0.012, 0.012, 0, Math.PI * 2, M.secondary));
+    belt.push(torsoShell(0.86, 0.975, 0.03, 0.024, 0, 1.05, M.primary, { taper: [0.5, 1] }), torsoShell(0.87, 0.975, 0.03, 0.024, Math.PI, 1.4, M.primary, { taper: [0.6, 1] }));
+    belt.push(torsoShell(0.88, 0.985, 0.026, 0.022, 1.6, 0.9, M.primary, { taper: [0.7, 1] }), torsoShell(0.88, 0.985, 0.026, 0.022, -1.6, 0.9, M.primary, { taper: [0.7, 1] }));
+    us.push(unit(V(0, 0.93, 0), belt, { dir: V(0, -0.2, 1) }));
+    us.push(unit(V(0, 1.1, 0.1), abs));
+    us.push(unit(V(0, 1.38, 0.12), front));
+    us.push(unit(V(0, 1.3, -0.12), back));
+    return us;
+  },
+
+  shoulders(v) {
+    return bilateral(() => {
+      const S = J.shoulder, c = V(S.x + 0.012, S.y + 0.02, S.z), items = [];
+      if (v === 0) {          // Cap
+        items.push(ell(c, 0.1, 0.09, 0.104, M.primary), ell(V(c.x + 0.012, c.y - 0.03, c.z), 0.094, 0.062, 0.098, M.secondary), ring(V(S.x + 0.03, S.y - 0.062, S.z), 0.07, 0.006, M.glow));
+      } else if (v === 1) {   // Blade: swept fin rising off the shoulder
+        items.push(ell(c, 0.094, 0.082, 0.098, M.primary));
+        const f = fin([[0, 0], [0.1, 0.012], [0.165, 0.095], [0.15, 0.106], [0.03, 0.055]], 0.02, M.secondary);
+        f.position.set(S.x - 0.02, S.y + 0.062, S.z);
+        const f2 = fin([[0, 0], [0.08, 0.008], [0.12, 0.06], [0.025, 0.04]], 0.014, M.secondary);
+        f2.position.set(S.x - 0.005, S.y + 0.05, S.z - 0.05); f2.rotation.y = 0.4;
+        items.push(f, f2, disc(V(S.x + 0.04, S.y + 0.02, S.z + 0.094), 0.011, 0.006, M.glow, 'z'));
+      } else {                // Layered: three overlapping shells
+        items.push(ell(V(c.x - 0.006, c.y + 0.014, c.z), 0.102, 0.06, 0.104, M.primary));
+        items.push(ell(V(c.x + 0.012, c.y - 0.034, c.z), 0.096, 0.056, 0.097, M.secondary));
+        items.push(ell(V(c.x + 0.024, c.y - 0.08, c.z), 0.085, 0.05, 0.087, M.primary));
+      }
+      return [unit(c, items, { dir: V(1, 0.55, 0) })];
+    });
+  },
+
+  arms(v) {
+    return bilateral(() => {
+      const us = [], S = J.shoulder, E = J.elbow, W = J.wrist, HD = J.hand;
+      const upper = [shell(E, S, [[0.1, 0.054], [0.5, 0.07], [0.8, 0.074]], 0.9, 4.0, M.primary, 0, { taper: [0.85, 1] })];
+      if (v === 1) upper.push(shell(E, S, [[0.2, 0.074], [0.68, 0.082]], Math.PI / 2, 1.1, M.secondary, 0, { taper: [0.6, 1] }));
+      us.push(unit(mid(E, S), upper));
+      us.push(unit(V(E.x + 0.01, E.y, E.z - 0.03), [sph(V(E.x + 0.004, E.y, E.z + 0.002), 0.058, 0.062, 0.062, M.secondary, 2.4, 0.6, 1.9)], { dir: V(0.5, 0, -1) }));
+      us[us.length - 1].obj.children[0].children[0].rotation.y = Math.PI;      // elbow guard faces back
+      const fore = [shell(W, E, [[0.04, 0.042], [0.4, 0.061], [0.93, 0.06]], 0.9, 4.6, M.primary, 0, { taper: [0.9, 1] }), shell(W, E, [[0.015, 0.046], [0.05, 0.046]], 0, Math.PI * 2, M.glow)];
+      if (v === 1) {          // Rail: raised strip with a light down the forearm
+        fore.push(shell(W, E, [[0.1, 0.06], [0.5, 0.07], [0.88, 0.068]], Math.PI / 2, 0.6, M.secondary, 0, { taper: [0.6, 1], crown: 0.005 }), shell(W, E, [[0.18, 0.068], [0.8, 0.074]], Math.PI / 2, 0.09, M.glow));
+      } else if (v === 2) {   // Pod: small engine pod on the outer forearm
+        const a = V(W.x + 0.064, W.y + 0.03, W.z - 0.005), b = V(E.x + 0.07, E.y - 0.05, E.z - 0.005);
+        fore.push(tube(a, b, 0.019, 0.025, M.secondary), ell(a, 0.016, 0.012, 0.016, M.glow), ell(b, 0.025, 0.02, 0.025, M.secondary));
+        fore.push(box(V((a.x + b.x) / 2 - 0.03, (a.y + b.y) / 2, a.z), 0.03, 0.1, 0.026, M.dark));
+      }
+      us.push(unit(mid(W, E), fore));
+      us.push(unit(V(HD.x + 0.016, HD.y + 0.01, HD.z), [ell(V(HD.x + 0.016, HD.y + 0.012, HD.z), 0.017, 0.044, 0.034, M.primary), ell(V(HD.x + 0.004, HD.y + 0.05, HD.z - 0.003), 0.036, 0.022, 0.04, M.secondary)], { dir: V(1, -0.3, 0.3) }));
+      return us;
+    });
+  },
+
+  legs(v) {
+    return bilateral(() => {
+      const us = [], H = J.hip, K = J.knee, A = J.ankle;
+      const thigh = [shell(K, H, [[0.08, 0.07], [0.45, 0.096], [0.9, 0.11]], 0.4, 4.3, M.primary, 0, { taper: [0.85, 1], crown: 0.012 })];
+      if (v === 1) thigh.push(shell(K, H, [[0.25, 0.1], [0.78, 0.116]], 1.3, 1.5, M.secondary, 0, { taper: [0.55, 1], sweep: -0.3 }));
+      if (v === 2) thigh.push(box(V(K.x + 0.1, 0.74, 0), 0.03, 0.13, 0.075, M.secondary), box(V(K.x + 0.116, 0.74, 0), 0.006, 0.09, 0.02, M.glow));
+      us.push(unit(mid(K, H), thigh));
+      us.push(unit(V(K.x, K.y, K.z + 0.05), [sph(V(K.x, K.y - 0.005, K.z + 0.004), 0.07, 0.085, 0.078, M.secondary, 2.3, 0.75, 1.5)], { dir: V(0.2, 0, 1) }));
+      const flare = v === 2 ? 0.012 : 0;
+      const shin = [shell(A, K, [[0.05, 0.05 + flare], [0.35, 0.066], [0.7, 0.08], [0.94, 0.074]], 0, 3.5, M.primary, 0, { taper: [0.9, 1], crown: 0.011 }),
+                    shell(A, K, [[0.08, 0.05 + flare], [0.5, 0.08], [0.9, 0.07]], Math.PI, 2.7, M.secondary, 0, { taper: [0.8, 1] })];
+      if (v === 0) shin.push(shell(A, K, [[0.07, 0.058], [0.1, 0.059]], 0, 3.4, M.glow));
+      if (v === 1) {          // Strider: calf fin and a light down the outer shin
+        const f = fin([[0, 0], [0.06, 0.02], [0.085, 0.2], [0, 0.26]], 0.014, M.primary);
+        f.position.set(A.x, 0.17, -0.062); f.rotation.y = Math.PI / 2;
+        shin.push(f, shell(A, K, [[0.15, 0.064], [0.5, 0.079], [0.85, 0.08]], Math.PI / 2, 0.08, M.glow));
+      }
+      if (v === 2) {          // Lifter: ankle jets
+        [-1, 1].forEach(sd => {
+          const a = V(A.x + sd * 0.07, 0.1, -0.035), b = V(A.x + sd * 0.07, 0.25, -0.03);
+          shin.push(tube(a, b, 0.024, 0.02, M.secondary), ell(a, 0.019, 0.01, 0.019, M.glow));
+        });
+      }
+      us.push(unit(mid(A, K), shin));
+      const sole = v === 2 ? 0.04 : 0.024;
+      const boot = [ell(V(A.x, 0.05 + sole * 0.4, 0.06), 0.056, 0.05, 0.14, M.primary), box(V(A.x, sole / 2, 0.05), 0.1, sole, 0.27, M.dark), ell(V(A.x, 0.1, -0.012), 0.058, 0.062, 0.07, M.secondary)];
+      us.push(unit(V(A.x, 0.06, 0.05), boot, { dir: V(0.35, 0.05, 1) }));
+      return us;
+    });
+  },
+
+  back(v) {
+    if (v === 0) return [];
+    return bilateral(() => {
+      const items = [];
+      if (v === 1) {          // Turbines
+        const a = V(0.09, 1.19, -0.185), b = V(0.105, 1.46, -0.205);
+        items.push(tube(a, b, 0.05, 0.057, M.secondary), ring(b, 0.05, 0.01, M.primary), ell(b, 0.044, 0.008, 0.044, M.dark));
+        items.push(tube(V(0.088, 1.15, -0.182), a, 0.038, 0.05, M.dark), ell(V(0.088, 1.152, -0.182), 0.034, 0.01, 0.034, M.glow));
+        items.push(box(V(0.065, 1.33, -0.14), 0.06, 0.17, 0.05, M.dark));
+        return [unit(V(0.09, 1.32, -0.19), items, { dir: V(0.3, 0.1, -1) })];
+      }
+      // Fins
+      const f = fin([[0, 0], [0.34, 0.15], [0.39, 0.115], [0.15, -0.08], [0.02, -0.1]], 0.018, M.primary);
+      f.position.set(0.055, 1.38, -0.15); f.rotation.y = 0.8;
+      const f2 = fin([[0, 0], [0.2, 0.0], [0.23, -0.04], [0.08, -0.12], [0.01, -0.1]], 0.014, M.secondary);
+      f2.position.set(0.055, 1.22, -0.14); f2.rotation.y = 0.95;
+      items.push(f, f2, box(V(0.06, 1.32, -0.135), 0.05, 0.26, 0.04, M.dark), box(V(0.067, 1.32, -0.158), 0.012, 0.22, 0.008, M.glow));
+      return [unit(V(0.16, 1.33, -0.2), items, { dir: V(0.5, 0.15, -1) })];
+    });
+  }
+};
+
+// ---------------------------------------------------------------------
+// The suit: undersuit, platform, slot groups
+// ---------------------------------------------------------------------
+const suit = new T.Group();
+stage.add(suit);
+
+(function buildUndersuit() {
+  suit.add(torsoShell(0.86, 1.64, 0, 0, 0, Math.PI * 2, M.under));
+  suit.add(ell(V(0, 0.885, 0), 0.142, 0.07, 0.09, M.under), ell(J.head, 0.09, 0.112, 0.102, M.under));
+  [1, -1].forEach(side => {
+    const g = new T.Group(); g.scale.x = side;
+    g.add(tube(J.knee, J.hip, 0.06, 0.092, M.under), tube(J.ankle, J.knee, 0.042, 0.06, M.under), ell(J.hip, 0.093, 0.093, 0.093, M.under), ell(J.knee, 0.06, 0.06, 0.06, M.under), ell(V(J.knee.x, 0.34, -0.012), 0.055, 0.12, 0.06, M.under));
+    g.add(ell(V(J.ankle.x, 0.05, 0.04), 0.05, 0.05, 0.12, M.under));
+    g.add(tube(J.elbow, J.shoulder, 0.046, 0.056, M.under), tube(J.wrist, J.elbow, 0.034, 0.046, M.under), ell(J.shoulder, 0.068, 0.068, 0.068, M.under), ell(J.elbow, 0.047, 0.047, 0.047, M.under));
+    g.add(ell(J.hand, 0.028, 0.06, 0.038, M.under));
+    suit.add(g);
+  });
+})();
+
+const platform = new T.Group();
+(function () {
+  const top = new T.Mesh(new T.CylinderGeometry(0.95, 1.0, 0.06, 64), new T.MeshStandardMaterial({ color: C('#1a1f29'), metalness: 0.7, roughness: 0.5 }));
+  top.position.y = -0.03; top.receiveShadow = true;
+  platform.add(top, ring(V(0, 0.002, 0), 0.86, 0.008, M.glow), ring(V(0, 0.001, 0), 0.6, 0.003, M.dark));
+})();
+stage.add(platform);
+const shadowCatcher = new T.Mesh(new T.PlaneGeometry(8, 8).rotateX(-Math.PI / 2), new T.ShadowMaterial({ opacity: 0.4 }));
+shadowCatcher.receiveShadow = true; shadowCatcher.visible = false;
+stage.add(shadowCatcher);
+
+const slots = {};          // name -> { group, units }
+const retiring = [];       // units flying away after a swap
+let apart = false, flash = 0;
+
+function attach(group, u) {
+  if (u.mirror) { const w = new T.Group(); w.scale.x = -1; w.add(u.obj); group.add(w); u.holder = w; }
+  else { group.add(u.obj); u.holder = u.obj; }
+}
+function placeUnit(u) {
+  const e = 1 - Math.pow(1 - u.k, 3), off = (1 - e) + 0.07 * u.pop;
+  u.obj.position.copy(u.centre).addScaledVector(u.dir, off * CFG.assemble.distance);
+  u.obj.quaternion.setFromAxisAngle(u.axis, (1 - e) * CFG.assemble.tilt);
+  if (u.retire) u.obj.scale.setScalar(Math.max(0.001, e));
+}
+function setPart(slot, variant, instant) {
+  const old = slots[slot];
+  if (old) {
+    old.units.forEach((u, i) => { u.retire = true; u.target = 0; u.wait = i * 0.02; u.group = old.group; retiring.push(u); });
+  }
+  const group = new T.Group();
+  group.userData.slot = slot;
+  suit.add(group);
+  const units = BUILD_PART[slot](variant).sort((a, b) => a.centre.y - b.centre.y);
+  units.forEach((u, i) => {
+    attach(group, u);
+    u.k = instant ? (apart ? 0 : 1) : 0;
+    u.locked = u.k === 1;
+    u.target = apart ? 0 : 1;
+    u.wait = instant ? 0 : 0.12 + i * CFG.assemble.swapStagger;
+    placeUnit(u);
+  });
+  slots[slot] = { group, units };
+  design.parts[slot] = variant;
+}
+function allUnits() { return Object.keys(slots).reduce((a, s) => a.concat(slots[s].units), []); }
+function setApart(v) {
+  apart = v;
+  const us = allUnits().sort((a, b) => a.centre.y - b.centre.y);
+  if (v) us.reverse();
+  us.forEach((u, i) => { u.target = v ? 0 : 1; u.wait = i * CFG.assemble.stagger * (v ? 0.5 : 1); u.locked = false; });
+  $('bApart').textContent = v ? 'Assemble' : 'Take apart';
+  Sound.whirr();
+}
+function disposeUnit(u) {
+  if (u.holder && u.holder.parent) u.holder.parent.remove(u.holder);
+  u.obj.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  if (u.group && !u.group.children.length && u.group.parent) u.group.parent.remove(u.group);
+}
+function stepUnits(dt) {
+  const speed = dt / (reducedMotion ? 0.12 : CFG.assemble.plateTime);
+  const move = u => {
+    if (u.wait > 0) { u.wait -= dt; }
+    else if (u.k !== u.target) u.k = u.k < u.target ? Math.min(u.target, u.k + speed) : Math.max(u.target, u.k - speed * 1.4);
+    u.pop = Math.max(0, u.pop - dt * 3);
+    if (u.k === 1 && !u.locked) { u.locked = true; flash = 1; Sound.click(); }
+    if (u.k < 1) u.locked = false;
+    placeUnit(u);
+  };
+  for (const s in slots) slots[s].units.forEach(move);
+  for (let i = retiring.length - 1; i >= 0; i--) {
+    const u = retiring[i]; move(u);
+    if (u.k === 0 && u.wait <= 0) { disposeUnit(u); retiring.splice(i, 1); }
+  }
+  flash = Math.max(0, flash - dt * 2.5);
+  M.glow.emissiveIntensity = CFG.glow.base + flash * CFG.glow.flash;
+}
+
+// ---------------------------------------------------------------------
+// Sound: tiny synthesised clicks and a servo whirr (off until you turn it on)
+// ---------------------------------------------------------------------
+const Sound = {
+  ctx: null, master: null, on: false, lastClick: 0,
+  init() {
+    if (!this.on) return;
+    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); return; }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      this.ctx = new AC(); this.master = this.ctx.createGain(); this.master.gain.value = CFG.audio.volume; this.master.connect(this.ctx.destination);
+    } catch (e) { this.ctx = null; }
+  },
+  blip(type, f0, f1, dur, vol) {
+    if (!this.ctx || !this.on) return;
+    const t = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(this.master); o.start(t); o.stop(t + dur + 0.03);
+  },
+  click() { const n = performance.now(); if (n - this.lastClick < 45) return; this.lastClick = n; this.blip('square', 1500 + Math.random() * 500, 240, 0.05, 0.12); },
+  whirr() { this.blip('sawtooth', 110, 320, 0.5, 0.07); }
+};
+
+// ---------------------------------------------------------------------
+// Builder panel
+// ---------------------------------------------------------------------
+const view = { az: CFG.view.azimuth, pol: CFG.view.polar, dist: CFG.view.dist, zoom: 1, y: CFG.view.wholeY, tAz: null, tZoom: 1, tY: CFG.view.wholeY, idle: 0 };
+let selected = null;
+
+function focusSlot(slot) {
+  selected = slot;
+  document.querySelectorAll('.row').forEach(r => r.classList.toggle('sel', r.dataset.slot === slot));
+  if (!slot) { view.tY = CFG.view.wholeY; view.tZoom = 1; view.tAz = null; return; }
+  const f = CFG.focus[slot];
+  view.tY = f.y; view.tZoom = f.zoom; view.tAz = f.az;
+  slots[slot].units.forEach(u => { u.pop = 1; });
+  view.idle = 0;
+}
+function refreshChips() {
+  document.querySelectorAll('.opts button').forEach(b => b.setAttribute('aria-pressed', String(design.parts[b.dataset.slot] === +b.dataset.v)));
+  document.querySelectorAll('#finishes button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.f === design.finish)));
+  $('cPrimary').value = design.primary; $('cSecondary').value = design.secondary; $('cGlow').value = design.glow;
+}
+(function buildPanel() {
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  Object.keys(CFG.slots).forEach(slot => {
+    const row = document.createElement('div'); row.className = 'row'; row.dataset.slot = slot;
+    const lab = document.createElement('span'); lab.className = 'lab'; lab.textContent = cap(slot);
+    const opts = document.createElement('div'); opts.className = 'opts';
+    CFG.slots[slot].forEach((name, v) => {
+      const b = document.createElement('button'); b.type = 'button'; b.id = 'opt-' + slot + '-' + v; b.textContent = name; b.dataset.slot = slot; b.dataset.v = v;
+      b.addEventListener('click', () => { Sound.init(); if (design.parts[slot] !== v) setPart(slot, v); focusSlot(slot); refreshChips(); });
+      opts.appendChild(b);
+    });
+    row.append(lab, opts); $('slots').appendChild(row);
+  });
+  CFG.presets.forEach((p, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.id = 'preset-' + i;
+    const sw = document.createElement('i'); sw.style.background = 'linear-gradient(135deg,' + p.primary + ' 50%,' + p.secondary + ' 50%)';
+    b.append(sw, document.createTextNode(p.name));
+    b.addEventListener('click', () => { design.primary = p.primary; design.secondary = p.secondary; design.glow = p.glow; applyPaint(); refreshChips(); flash = 1; });
+    $('presets').appendChild(b);
+  });
+  Object.keys(CFG.finishes).forEach(name => {
+    const b = document.createElement('button'); b.type = 'button'; b.id = 'finish-' + name; b.textContent = name; b.dataset.f = name;
+    b.addEventListener('click', () => { design.finish = name; applyPaint(); refreshChips(); });
+    $('finishes').appendChild(b);
+  });
+  [['cPrimary', 'primary'], ['cSecondary', 'secondary'], ['cGlow', 'glow']].forEach(([id, key]) => {
+    $(id).addEventListener('input', e => { design[key] = e.target.value; applyPaint(); });
+  });
+  $('bApart').addEventListener('click', () => { Sound.init(); setApart(!apart); focusSlot(null); });
+  $('bRandom').addEventListener('click', () => {
+    Sound.init();
+    Object.keys(CFG.slots).forEach(slot => { const v = Math.floor(Math.random() * CFG.slots[slot].length); if (v !== design.parts[slot]) setPart(slot, v); });
+    const p = CFG.presets[Math.floor(Math.random() * CFG.presets.length)];
+    design.primary = p.primary; design.secondary = p.secondary; design.glow = p.glow;
+    design.finish = Object.keys(CFG.finishes)[Math.floor(Math.random() * 5)];
+    applyPaint(); refreshChips(); focusSlot(null);
+  });
+  $('bWhole').addEventListener('click', () => focusSlot(null));
+  $('bSound').addEventListener('click', e => {
+    Sound.on = !Sound.on; Sound.init();
+    e.currentTarget.textContent = Sound.on ? 'Sound on' : 'Sound off';
+    e.currentTarget.setAttribute('aria-pressed', String(Sound.on));
+    if (Sound.on) Sound.click();
+  });
+  $('bToggle').addEventListener('click', () => setPanel($('panel').classList.contains('shut')));
+})();
+function setPanel(open) {
+  $('panel').classList.toggle('shut', !open);
+  $('bToggle').textContent = open ? 'Hide' : 'Edit';
+  $('bToggle').setAttribute('aria-expanded', String(open));
+  resize();
+}
+
+// ---------------------------------------------------------------------
+// Turning the suit, zooming, tapping a part
+// ---------------------------------------------------------------------
+const raycaster = new T.Raycaster(), ndc = new T.Vector2();
+const pointers = new Map();
+let dragDist = 0, pinch = 0;
+canvas.addEventListener('pointerdown', e => {
+  if (xr.session) return;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  dragDist = 0; pinch = 0; view.idle = 0;
+});
+canvas.addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId);
+  if (!p || xr.session) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  dragDist += Math.abs(dx) + Math.abs(dy);
+  const n = pointers.size;
+  view.az -= dx * 0.008 / n; view.tAz = null;
+  view.pol = clamp(view.pol - dy * 0.005 / n, 0.35, 1.62);
+  if (n === 2) {
+    const [a, b] = Array.from(pointers.values()), d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinch > 0) view.dist = clamp(view.dist * pinch / d, CFG.view.minDist / view.zoom, CFG.view.maxDist);
+    pinch = d;
+  }
+  view.idle = 0;
+});
+function pointerEnd(e) {
+  const had = pointers.delete(e.pointerId);
+  if (had && e.type === 'pointerup' && dragDist < 6 && !xr.session) pickAt(e.clientX, e.clientY);
+  pinch = 0;
+}
+canvas.addEventListener('pointerup', pointerEnd);
+canvas.addEventListener('pointercancel', pointerEnd);
+canvas.addEventListener('wheel', e => { e.preventDefault(); view.dist = clamp(view.dist * Math.exp(e.deltaY * 0.001), CFG.view.minDist / view.zoom, CFG.view.maxDist); view.idle = 0; }, { passive: false });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+function pickAt(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set((cx - r.left) / r.width * 2 - 1, -((cy - r.top) / r.height * 2 - 1));
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(Object.keys(slots).map(s => slots[s].group), true);
+  if (!hits.length) { focusSlot(null); return; }
+  let o = hits[0].object;
+  while (o && !(o.userData && o.userData.slot)) o = o.parent;
+  if (!o) return;
+  focusSlot(o.userData.slot);
+  if ($('panel').classList.contains('shut')) return;
+  const row = document.querySelector('.row[data-slot="' + o.userData.slot + '"]');
+  if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+}
+
+let viewW = 1, viewH = 1;
+function resize() {
+  if (renderer.xr.isPresenting) return;
+  viewW = window.innerWidth; viewH = window.innerHeight;
+  renderer.setSize(viewW, viewH, false);
+  camera.aspect = viewW / Math.max(1, viewH);
+  // keep the suit centred in the space the panel leaves free
+  const pr = $('panel').getBoundingClientRect();
+  let ox = 0, oy = 0;
+  if (pr.width < viewW * 0.7) ox = (viewW - pr.left) / 2; else oy = (viewH - pr.top) / 2;
+  camera.setViewOffset(viewW, viewH, ox, oy, viewW, viewH);
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+// ---------------------------------------------------------------------
+// AR (WebXR): stand the suit in the room. Tap to place or move it.
+// ---------------------------------------------------------------------
+const xr = { session: null, starting: false, hitSource: null, noHitTest: false, hasHit: false, assumed: false, lastReal: 0, hitPos: V(0, 0, 0), viewPos: V(0, 0, 0), pressed: false, placed: false, desk: false };
+const ui = $('ui'), bAR = $('bAR'), bSize = $('bSize');
+let arSupported = false, clock = 0;
+
+const reticle = new T.Group();
+reticle.add(new T.Mesh(new T.RingGeometry(0.16, 0.18, 48).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ color: 0xffffff })));
+reticle.matrixAutoUpdate = false; reticle.visible = false;
+scene.add(reticle);
+
+function toast(text) { toastEl.textContent = text; }
+function baseNote() {
+  return (arSupported ? 'View in AR stands the suit in your room. Open this page in the Chrome app for it to work.'
+    : 'AR needs Chrome on Android or a Quest headset, with this page opened over HTTPS.') + ' (build ' + BUILD + ')';
+}
+async function detectAR() {
+  try { arSupported = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { arSupported = false; }
+  bAR.hidden = !arSupported;
+  noteEl.textContent = baseNote();
+}
+async function requestARSession() {
+  const tries = [
+    { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: ui } },
+    { optionalFeatures: ['hit-test', 'dom-overlay'], domOverlay: { root: ui } },
+    { requiredFeatures: ['hit-test'] }, {}
+  ];
+  let first = null;
+  for (const init of tries) {
+    try { return await navigator.xr.requestSession('immersive-ar', init); }
+    catch (e) { if (!first) first = e; if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) break; }
+  }
+  throw first;
+}
+function withTimeout(promise, ms, what) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(what + ' took longer than ' + ms / 1000 + ' s')), ms))]);
+}
+function explainARError(err, stage) {
+  const name = (err && err.name) || 'Error';
+  let tip = 'Reload the page and try again.';
+  if (name === 'NotAllowedError') tip = 'Chrome blocked the camera. Allow Camera for this site, then reload.';
+  else if (name === 'NotSupportedError') tip = 'Install or update "Google Play Services for AR" from the Play Store, then reload.';
+  else if (name === 'InvalidStateError') tip = 'Another AR session is already running. Close other AR tabs, then reload.';
+  toast('AR could not start. ' + tip);
+  noteEl.textContent = 'Details (build ' + BUILD + '): failed while ' + stage + '. ' + name + ': ' + ((err && err.message) || err);
+}
+function arScale() { return xr.desk ? CFG.ar.deskScale : 1; }
+function applyARScale() {
+  const s = arScale();
+  stage.scale.setScalar(s); fitShadow(s);
+  bSize.textContent = xr.desk ? 'Life size' : 'Desk size';
+}
+async function startAR() {
+  if (xr.starting) return;
+  xr.starting = true;
+  let stageName = 'requesting the session', session = null;
+  try {
+    toast('Starting AR: asking for the camera');
+    const watchdog = setTimeout(() => {
+      if (xr.session || !xr.starting) return;
+      toast('Chrome has not answered yet. Check you opened this page in the Chrome app, not inside another app.');
+    }, 9000);
+    try { session = await requestARSession(); } finally { clearTimeout(watchdog); }
+    stageName = 'connecting the renderer';
+    renderer.xr.setReferenceSpaceType('local');
+    await withTimeout(renderer.xr.setSession(session), 8000, 'Connecting the renderer');
+    xr.session = session;
+    session.addEventListener('end', endAR);
+    session.addEventListener('select', () => { xr.pressed = true; });
+    document.body.classList.add('ar');
+    platform.visible = false; shadowCatcher.visible = true;
+    suit.visible = false; xr.placed = false; xr.lastReal = clock; xr.noHitTest = false; xr.hitSource = null;
+    stage.rotation.y = 0;
+    applyARScale();
+    bAR.textContent = 'Exit AR'; bSize.hidden = false;
+    $('hint').hidden = true;
+    setPanel(false);
+    session.requestReferenceSpace('viewer')
+      .then(viewer => session.requestHitTestSource({ space: viewer }))
+      .then(src => { if (xr.session === session) xr.hitSource = src; else { try { src.cancel(); } catch (e) {} } })
+      .catch(() => { if (xr.session === session) xr.noHitTest = true; });
+  } catch (e) {
+    if (session) { try { await session.end(); } catch (err) {} }
+    explainARError(e, stageName);
+  }
+  xr.starting = false;
+}
+function endAR() {
+  if (xr.hitSource) { try { xr.hitSource.cancel(); } catch (e) {} }
+  xr.session = null; xr.hitSource = null; xr.hasHit = false; xr.placed = false;
+  reticle.visible = false;
+  document.body.classList.remove('ar');
+  platform.visible = true; shadowCatcher.visible = false; suit.visible = true;
+  stage.position.set(0, 0, 0); stage.rotation.y = 0; stage.scale.setScalar(1); fitShadow(1);
+  bAR.textContent = 'View in AR'; bSize.hidden = true;
+  $('hint').hidden = false;
+  toast(''); noteEl.textContent = baseNote();
+  setPanel(true);
+}
+function updateXR(frame) {
+  const ref = renderer.xr.getReferenceSpace();
+  if (!ref) return;
+  const vp = frame.getViewerPose(ref);
+  if (vp) xr.viewPos.set(vp.transform.position.x, vp.transform.position.y, vp.transform.position.z);
+  xr.hasHit = false;
+  if (xr.hitSource) {
+    const res = frame.getHitTestResults(xr.hitSource);
+    if (res.length) {
+      const pose = res[0].getPose(ref);
+      if (pose && pose.transform.matrix[5] > 0.75) {
+        xr.hitPos.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
+        xr.hasHit = true;
+      }
+    }
+  }
+  if (xr.hasHit) xr.lastReal = clock;
+  xr.assumed = false;
+  if (!xr.hasHit && vp && (xr.noHitTest || clock - xr.lastReal > 6)) {
+    // no surface found: assume a floor (or desk) below the phone
+    const m = vp.transform.matrix, o = vp.transform.position, dy = -m[9], drop = xr.desk ? CFG.ar.deskDrop : CFG.ar.floorDrop;
+    if (dy < -0.15) {
+      const t = -drop / dy;
+      if (t < 6) { xr.hitPos.set(o.x - m[8] * t, o.y - drop, o.z - m[10] * t); xr.hasHit = true; xr.assumed = true; }
+    }
+  }
+  reticle.visible = xr.hasHit;
+  if (xr.hasHit) { const s = arScale() * 2.2; reticle.matrix.makeScale(s, s, s).setPosition(xr.hitPos); }
+  const want = xr.placed ? '' : xr.assumed ? 'No surface found. Aim the ring at the ' + (xr.desk ? 'desk' : 'floor') + ' and tap'
+    : xr.hasHit ? 'Tap to stand the suit here' : 'Point the phone at the ' + (xr.desk ? 'desk' : 'floor') + ' and move it slowly';
+  if (toastEl.textContent !== want) toast(want);
+  if (xr.pressed) {
+    xr.pressed = false;
+    if (xr.hasHit) {
+      stage.position.copy(xr.hitPos);
+      stage.rotation.y = Math.atan2(xr.viewPos.x - xr.hitPos.x, xr.viewPos.z - xr.hitPos.z);
+      if (!xr.placed) { xr.placed = true; suit.visible = true; allUnits().forEach(u => { u.k = 0; u.locked = false; }); setApart(false); }
+    }
+  }
+}
+bAR.addEventListener('click', () => { Sound.init(); if (xr.session) xr.session.end(); else startAR(); });
+bSize.addEventListener('click', () => { xr.desk = !xr.desk; applyARScale(); });
+// In AR, taps on the panel must not also move the suit.
+$('panel').addEventListener('beforexrselect', e => e.preventDefault());
+
+// ---------------------------------------------------------------------
+// Frame loop
+// ---------------------------------------------------------------------
+let last = 0, errorShown = false;
+function showError(where, e) {
+  if (errorShown) return; errorShown = true;
+  noteEl.textContent = 'Script error (build ' + BUILD + ', ' + where + '): ' + ((e && e.message) || e);
+}
+window.addEventListener('error', e => showError('page', e.error || e.message));
+window.addEventListener('unhandledrejection', e => showError('promise', e.reason));
+
+function update(dt) {
+  stepUnits(dt);
+  if (renderer.xr.isPresenting) return;
+  view.idle += dt;
+  const k = 1 - Math.exp(-4 * dt);
+  view.y += (view.tY - view.y) * k;
+  view.zoom += (view.tZoom - view.zoom) * k;
+  if (view.tAz !== null) {
+    let d = (view.tAz - view.az) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2; else if (d < -Math.PI) d += Math.PI * 2;
+    view.az += d * k;
+  } else if (!reducedMotion && !selected && view.idle > 3) view.az += CFG.view.autoRotate * dt;
+  const dist = view.dist * view.zoom * (viewW < viewH ? 1.25 : 1), s = Math.sin(view.pol);
+  camera.position.set(dist * s * Math.sin(view.az), view.y + dist * Math.cos(view.pol), dist * s * Math.cos(view.az));
+  camera.lookAt(0, view.y, 0);
+}
+function tick(ms, frame) {
+  const now = (ms || 0) / 1000;
+  let dt = now - last; last = now;
+  if (!(dt > 0)) dt = 1 / 60;
+  dt = Math.min(dt, 0.05); clock += dt;
+  try {
+    if (frame && xr.session) updateXR(frame);
+    update(dt);
+    renderer.render(scene, camera);
+  } catch (e) { showError('frame', e); }
+}
+
+// ---------------------------------------------------------------------
+// Start: default design, taken apart, then it assembles itself
+// ---------------------------------------------------------------------
+(function start() {
+  const p = CFG.presets[CFG.start.preset];
+  design.primary = p.primary; design.secondary = p.secondary; design.glow = p.glow;
+  applyPaint();
+  apart = true;
+  Object.keys(CFG.slots).forEach(slot => setPart(slot, CFG.start[slot], true));
+  refreshChips();
+  resize();
+  detectAR();
+  setTimeout(() => setApart(false), reducedMotion ? 0 : 500);
+  renderer.setAnimationLoop(tick);
+})();
+
+window.AERO = { CFG, design, slots, view, xr, setPart, setApart, focusSlot };
+})();
+</script>
+</body>
+</html>
