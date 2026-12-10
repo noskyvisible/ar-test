@@ -23,10 +23,13 @@ button[hidden]{display:none}
 <body>
 
 <style>
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+#cam[hidden]{display:none}
 #c{position:fixed;inset:0;width:100%;height:100%;display:block}
 #vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 46%,transparent 42%,rgba(8,4,3,.78) 100%)}
 body.ar #vig{display:none}
 </style>
+<video id="cam" playsinline muted hidden></video>
 <canvas id="c"></canvas>
 <div id="vig"></div>
 
@@ -38,6 +41,7 @@ body.ar #vig{display:none}
 #stats{color:var(--dim);font-size:13.5px;font-variant-numeric:tabular-nums}
 #btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 #bAR{background:var(--flesh);color:#22060f;border-color:transparent}
+@media (max-width:480px){#btns button{font-size:13px;padding:0 12px}}
 #bottom{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
 #hint{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:10px 18px;font-weight:600;max-width:min(92vw,460px);transition:opacity .35s;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 #hint:empty{opacity:0}
@@ -48,6 +52,7 @@ body.ar #vig{display:none}
     <div id="brand"><b>GULP</b><span id="stats">Nothing eaten yet</span></div>
     <div id="btns">
       <button id="bAR" type="button" hidden>Start AR</button>
+      <button id="bCam" type="button" hidden>Camera mode</button>
       <button id="bFeed" type="button">Drop more things</button>
       <button id="bSound" type="button" aria-pressed="true">Sound on</button>
       <button id="bReset" type="button">Reset</button>
@@ -92,6 +97,7 @@ const CFG = {
   waves: { small: 7, stretch: 2, ringMin: 0.11, ringWidth: 0.22, dropHeight: 0.22, stagger: 0.12, maxBodies: 30 },
   burp: { every: 6, impulse: 0.9 },
   eyes: { count: 6 },
+  camMode: { fov: 65, height: 0.4, fallbackPitch: 0.95 },   // camera-backdrop mode: lens angle, assumed phone height above the desk
   camera: { fov: 50, dist: 0.6, polar: 0.92, azimuth: 0.6, minDist: 0.3, maxDist: 2.4 },
   colors: {
     background: '#120d0b',
@@ -518,6 +524,7 @@ const hole = {
   r: 0, rVel: 0, rTarget: 0, depth: CFG.hole.depthMin
 };
 const game = { state: 'idle', eaten: 0, wave: 0, waveTimer: 0, burpAt: -1, sinceBurp: 0, gulp: 0, squint: 0, flow: 0, phase: 0 };
+const cam = { on: false, starting: false, stream: null, video: $('cam'), gotGyro: false, q: new T.Quaternion(), target: new T.Quaternion() };
 const bodies = [];
 const queue = [];          // things waiting to drop: { type, x, z, t }
 let time = 0, breathMul = 1, breathLevel = 0;
@@ -589,7 +596,7 @@ function openHole(x, z) {
   eyes.forEach((e, i) => { e.open = 0; e.openAt = time + 0.5 + i * 0.13; });
   firePulse(0.8, 1, 5.5);
   Sound.open();
-  setHint(xr.session ? 'Tap or drag on the desk to steer the pit under things' : 'Drag to steer the pit under things. Right-drag to look around.', 7);
+  setHint(xr.session || cam.on ? 'Tap or drag on the desk to steer the pit under things' : 'Drag to steer the pit under things. Right-drag to look around.', 7);
 }
 
 function resetGame() {
@@ -602,6 +609,7 @@ function resetGame() {
 
 function idleHint() {
   if (xr.session) return 'Aim the ring at your desk, then tap';
+  if (cam.on) return 'Point the phone down at your desk and tap where the pit should open';
   return (matchMedia('(pointer: coarse)').matches ? 'Tap' : 'Click') + ' the desk to open the pit';
 }
 
@@ -848,7 +856,11 @@ function deskPoint(cx, cy) {
 function steerAt(cx, cy, pressed) {
   const p = deskPoint(cx, cy);
   if (!p) return false;
-  if (game.state === 'idle') { if (pressed) openHole(clamp(p.x, -0.4, 0.4), clamp(p.z, -0.4, 0.4)); }
+  if (game.state === 'idle') {
+    if (!pressed) return true;
+    if (cam.on) { const d = Math.hypot(p.x, p.z), k = d > CFG.hole.roamRadius ? CFG.hole.roamRadius / d : 1; openHole(p.x * k, p.z * k); }
+    else openHole(clamp(p.x, -0.4, 0.4), clamp(p.z, -0.4, 0.4));
+  }
   else setTarget(p.x, p.z);
   return true;
 }
@@ -866,6 +878,7 @@ canvas.addEventListener('pointermove', e => {
   const dx = e.clientX - p.x, dy = e.clientY - p.y;
   p.x = e.clientX; p.y = e.clientY;
   if (steering && pointers.size === 1) { steerAt(e.clientX, e.clientY, false); return; }
+  if (cam.on) return;
   const n = pointers.size;
   orbit.az -= dx * 0.006 / n;
   orbit.pol = clamp(orbit.pol - dy * 0.005 / n, 0.12, 1.36);
@@ -898,15 +911,28 @@ resize();
 // ---------------------------------------------------------------------
 // AR (WebXR): find the desk with hit-testing, tap to open, tap/drag to steer
 // ---------------------------------------------------------------------
-const BUILD = 3;
+const BUILD = 4;
 const xr = { session: null, hitSource: null, noHitTest: false, starting: false, hasHit: false, assumed: false, lastReal: 0, hitPos: new T.Vector3(), pressed: false, steer: null, skip: null, viewPos: new T.Vector3(), lostAt: 0 };
-const ui = $('ui'), bAR = $('bAR');
+const ui = $('ui'), bAR = $('bAR'), bCam = $('bCam');
+let arSupported = false;
 
+function cameraAllowed() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+  const pol = document.permissionsPolicy || document.featurePolicy;
+  try { if (pol && pol.allowsFeature && !pol.allowsFeature('camera')) return false; } catch (e) {}
+  return true;
+}
+function baseNote() {
+  const tag = ' (build ' + BUILD + ')';
+  if (arSupported) return 'Press Start AR and point at your desk. If AR will not start, Camera mode works without it.' + tag;
+  if (cameraAllowed()) return 'This is the 3D preview. Camera mode shows the pit over your phone camera.' + tag;
+  return 'This is the 3D preview. For AR, open this page over HTTPS in Chrome on Android or in the Quest browser.' + tag;
+}
 async function detectAR() {
-  let ok = false;
-  try { ok = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { ok = false; }
-  if (ok) { bAR.hidden = false; noteEl.textContent = 'AR is available on this device. Press Start AR and point at your desk. (build ' + BUILD + ')'; }
-  else noteEl.textContent = 'This is the 3D preview. For AR, open this page over HTTPS in Chrome on Android or in the Quest browser. (build ' + BUILD + ')';
+  try { arSupported = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { arSupported = false; }
+  bAR.hidden = !arSupported;
+  bCam.hidden = !cameraAllowed();
+  noteEl.textContent = baseNote();
 }
 
 // Try the full feature set first, then fall back to simpler sessions.
@@ -950,7 +976,12 @@ async function startAR() {
   let stage = 'requesting the session', session = null;
   try {
     setHint('Starting AR: asking for the camera', 0);
-    session = await requestARSession();
+    const watchdog = setTimeout(() => {
+      if (xr.session || !xr.starting) return;
+      setHint('Chrome has not answered yet', 0);
+      noteEl.textContent = 'Chrome is still waiting (build ' + BUILD + '). Look for a Chrome pop-up about the camera or about Google Play Services for AR. If there is none, reload the page and use Camera mode.';
+    }, 9000);
+    try { session = await requestARSession(); } finally { clearTimeout(watchdog); }
     stage = 'connecting the renderer';
     setHint('Starting AR: connecting the renderer', 0);
     renderer.xr.setReferenceSpaceType('local');
@@ -1054,9 +1085,78 @@ function updateXR(frame) {
 }
 
 // ---------------------------------------------------------------------
+// Camera mode: the phone camera as a backdrop, no AR service needed.
+// The gyroscope turns the view, so the pit stays put while you tilt the phone,
+// but nothing tracks the phone's position.
+// ---------------------------------------------------------------------
+const camEuler = new T.Euler(), camQ0 = new T.Quaternion(), camQ1 = new T.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
+
+function onOrient(e) {
+  if (e.alpha === null || e.beta === null || e.gamma === null) return;
+  const d = Math.PI / 180;
+  const turn = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * d;
+  camEuler.set(e.beta * d, e.alpha * d, -e.gamma * d, 'YXZ');
+  cam.target.setFromEuler(camEuler).multiply(camQ1).multiply(camQ0.setFromAxisAngle(Z_AXIS, -turn));
+  if (!cam.gotGyro) { cam.gotGyro = true; cam.q.copy(cam.target); }
+}
+
+function seeThrough(on) {
+  document.body.classList.toggle('ar', on);
+  deskWood.visible = !on; occluder.visible = on; shadowCatcher.visible = on;
+  scene.background = on ? null : bgColor; scene.fog = on ? null : fog;
+}
+
+async function startCam() {
+  if (cam.starting) return;
+  cam.starting = true;
+  Sound.init();
+  let perm = null;   // iOS only lets a tap ask for motion access, so ask before anything else
+  try { if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') perm = DeviceOrientationEvent.requestPermission().catch(() => null); } catch (e) {}
+  try {
+    setHint('Starting the camera', 0);
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+    cam.stream = stream;
+    cam.video.srcObject = stream; cam.video.hidden = false;
+    try { await cam.video.play(); } catch (e) {}
+    if (perm) await perm;
+    window.addEventListener('deviceorientation', onOrient);
+    cam.on = true; cam.gotGyro = false;
+    seeThrough(true);
+    world.position.set(0, 0, 0);
+    camera.fov = CFG.camMode.fov; camera.updateProjectionMatrix();
+    bCam.textContent = 'Exit camera'; bAR.hidden = true;
+    noteEl.textContent = 'Camera mode: the pit stays put when you tilt the phone, but it cannot follow you if you walk around.';
+    resetGame();
+  } catch (e) {
+    stopCam();
+    const name = (e && e.name) || 'Error';
+    const tip = name === 'NotAllowedError' ? 'Allow the camera for this site in Chrome, then try again.'
+      : name === 'NotFoundError' ? 'No camera was found on this device.'
+      : name === 'NotReadableError' ? 'Another app or tab is using the camera. Close it and try again.' : 'Reload the page and try again.';
+    setHint('The camera could not start. ' + tip, 12);
+    noteEl.textContent = 'Details (build ' + BUILD + '): ' + name + ': ' + ((e && e.message) || e);
+  }
+  cam.starting = false;
+}
+
+function stopCam() {
+  if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
+  cam.stream = null; cam.video.srcObject = null; cam.video.hidden = true;
+  window.removeEventListener('deviceorientation', onOrient);
+  if (!cam.on) return;
+  cam.on = false;
+  seeThrough(false);
+  camera.fov = CFG.camera.fov; camera.updateProjectionMatrix();
+  bCam.textContent = 'Camera mode'; bAR.hidden = !arSupported;
+  noteEl.textContent = baseNote();
+  resetGame();
+}
+
+// ---------------------------------------------------------------------
 // Buttons
 // ---------------------------------------------------------------------
 bAR.addEventListener('click', () => { if (xr.session) xr.session.end(); else startAR(); });
+bCam.addEventListener('click', () => { if (cam.on) stopCam(); else startCam(); });
 $('bFeed').addEventListener('click', () => {
   Sound.init();
   if (game.state !== 'open') { setHint('Open the pit first', 2.5); return; }
@@ -1188,7 +1288,12 @@ function update(dt) {
   sun.position.set(hole.pos.x + sunDirWorld.x, sunDirWorld.y, hole.pos.z + sunDirWorld.z);
   sun.target.position.set(hole.pos.x, 0, hole.pos.z);
 
-  if (!renderer.xr.isPresenting) {
+  if (cam.on && !renderer.xr.isPresenting) {
+    if (cam.gotGyro) cam.q.slerp(cam.target, 1 - Math.exp(-18 * dt));
+    else cam.q.setFromAxisAngle(tmpV.set(1, 0, 0), -CFG.camMode.fallbackPitch);
+    camera.position.set(0, CFG.camMode.height, 0);
+    camera.quaternion.copy(cam.q);
+  } else if (!renderer.xr.isPresenting) {
     const grow = 1 + Math.max(0, hole.rTarget - CFG.hole.startRadius) * 6;
     const k = 1 - Math.exp(-2.5 * dt);
     orbit.target.x += (hole.pos.x * 0.6 - orbit.target.x) * k;
@@ -1228,7 +1333,7 @@ detectAR();
 renderer.setAnimationLoop(tick);
 
 // handy for tinkering from the console
-window.GULP = { CFG, game, hole, bodies, TYPES, openHole, resetGame, startWave };
+window.GULP = { CFG, game, hole, bodies, cam, xr, TYPES, openHole, resetGame, startWave };
 })();
 </script>
 </body>
