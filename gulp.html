@@ -122,7 +122,12 @@ const Z_AXIS = new T.Vector3(0, 0, 1);
 const canvas = $('c');
 let renderer;
 try {
-  renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  // Ask for an XR-compatible context up front so starting AR never has to rebuild it.
+  const attrs = { alpha: true, antialias: true, depth: true, stencil: true, premultipliedAlpha: true, xrCompatible: true };
+  let ctx = null;
+  try { ctx = canvas.getContext('webgl2', attrs) || canvas.getContext('webgl', attrs); } catch (err) { ctx = null; }
+  renderer = ctx ? new T.WebGLRenderer({ canvas, context: ctx, antialias: true, alpha: true })
+                 : new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
 } catch (e) {
   hintEl.textContent = 'This browser could not start WebGL, so the game cannot draw.';
   return;
@@ -893,44 +898,86 @@ resize();
 // ---------------------------------------------------------------------
 // AR (WebXR): find the desk with hit-testing, tap to open, tap/drag to steer
 // ---------------------------------------------------------------------
-const xr = { session: null, hitSource: null, hasHit: false, hitPos: new T.Vector3(), pressed: false, steer: null, skip: null, viewPos: new T.Vector3(), lostAt: 0 };
+const BUILD = 2;
+const xr = { session: null, hitSource: null, noHitTest: false, starting: false, hasHit: false, hitPos: new T.Vector3(), pressed: false, steer: null, skip: null, viewPos: new T.Vector3(), lostAt: 0 };
 const ui = $('ui'), bAR = $('bAR');
 
 async function detectAR() {
   let ok = false;
   try { ok = !!navigator.xr && await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { ok = false; }
-  if (ok) { bAR.hidden = false; noteEl.textContent = 'AR is available on this device. Press Start AR and point at your desk.'; }
-  else noteEl.textContent = 'This is the 3D preview. For AR, open this page over HTTPS in Chrome on Android or in the Quest browser.';
+  if (ok) { bAR.hidden = false; noteEl.textContent = 'AR is available on this device. Press Start AR and point at your desk. (build ' + BUILD + ')'; }
+  else noteEl.textContent = 'This is the 3D preview. For AR, open this page over HTTPS in Chrome on Android or in the Quest browser. (build ' + BUILD + ')';
+}
+
+// Try the full feature set first, then fall back to simpler sessions.
+async function requestARSession() {
+  const tries = [
+    { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: ui } },
+    { optionalFeatures: ['hit-test', 'dom-overlay'], domOverlay: { root: ui } },
+    { requiredFeatures: ['hit-test'] },
+    {}
+  ];
+  let first = null;
+  for (const init of tries) {
+    try { return await navigator.xr.requestSession('immersive-ar', init); }
+    catch (e) {
+      if (!first) first = e;
+      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) break;
+    }
+  }
+  throw first;
+}
+
+function explainARError(err, stage) {
+  const name = (err && err.name) || 'Error', msg = (err && err.message) || String(err);
+  let tip = 'Reload the page and try again.';
+  if (name === 'NotAllowedError') tip = 'Chrome blocked the camera. Tap the icon at the left of the address bar, open Permissions, allow Camera, then reload.';
+  else if (name === 'NotSupportedError') tip = 'The phone\'s AR service refused. Install or update "Google Play Services for AR" from the Play Store, then reload.';
+  else if (name === 'SecurityError') tip = 'Chrome needs a direct tap on Start AR. Reload and tap it once.';
+  else if (name === 'InvalidStateError') tip = 'Another AR session is already running. Close other AR tabs, then reload.';
+  setHint('AR could not start. ' + tip, 15);
+  noteEl.textContent = 'Details (build ' + BUILD + '): failed while ' + stage + '. ' + name + ': ' + msg;
 }
 
 async function startAR() {
+  if (xr.starting) return;
+  xr.starting = true;
   Sound.init();
+  let stage = 'requesting the session', session = null;
   try {
-    const session = await navigator.xr.requestSession('immersive-ar', {
-      requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: ui }
-    });
+    session = await requestARSession();
+    stage = 'connecting the renderer';
     renderer.xr.setReferenceSpaceType('local');
     await renderer.xr.setSession(session);
     xr.session = session;
     session.addEventListener('end', endAR);
     session.addEventListener('selectstart', e => { xr.steer = e.inputSource; xr.pressed = true; Sound.init(); });
     session.addEventListener('selectend', e => { if (xr.steer === e.inputSource) xr.steer = null; if (xr.skip === e.inputSource) xr.skip = null; });
-    const viewer = await session.requestReferenceSpace('viewer');
-    xr.hitSource = await session.requestHitTestSource({ space: viewer });
     document.body.classList.add('ar');
     deskWood.visible = false; occluder.visible = true; shadowCatcher.visible = true;
     scene.background = null; scene.fog = null;
     bAR.textContent = 'Exit AR'; noteEl.textContent = '';
+    xr.lostAt = time;
     resetGame();
+    // Surface detection is a bonus: without it the pit goes on an assumed desk plane.
+    try {
+      const viewer = await session.requestReferenceSpace('viewer');
+      xr.hitSource = await session.requestHitTestSource({ space: viewer });
+      xr.noHitTest = false;
+    } catch (e) {
+      xr.hitSource = null; xr.noHitTest = true;
+      noteEl.textContent = 'This phone did not offer surface detection, so the pit is placed about 40 cm below the phone.';
+    }
   } catch (e) {
-    if (xr.session) { try { xr.session.end(); } catch (err) {} }
-    setHint('AR could not start here: ' + (e && e.message ? e.message : 'not allowed'), 6);
+    if (session) { try { await session.end(); } catch (err) {} }
+    explainARError(e, stage);
   }
+  xr.starting = false;
 }
 
 function endAR() {
   if (xr.hitSource) { try { xr.hitSource.cancel(); } catch (e) {} }
-  xr.session = null; xr.hitSource = null; xr.steer = null; xr.skip = null; xr.hasHit = false;
+  xr.session = null; xr.hitSource = null; xr.noHitTest = false; xr.steer = null; xr.skip = null; xr.hasHit = false;
   reticle.visible = false;
   document.body.classList.remove('ar');
   deskWood.visible = true; occluder.visible = false; shadowCatcher.visible = false;
@@ -960,9 +1007,22 @@ function updateXR(frame) {
       }
     }
   }
+  if (!xr.hitSource && xr.noHitTest && vp) {
+    // no surface detection: assume the desk is 40 cm below the phone
+    const m = vp.transform.matrix, o = vp.transform.position, dy = -m[9];
+    if (dy < -0.15) {
+      const t = -0.4 / dy;
+      if (t < 2.5) {
+        xr.hitPos.set(o.x - m[8] * t, o.y - 0.4, o.z - m[10] * t);
+        reticle.matrix.makeTranslation(xr.hitPos.x, xr.hitPos.y, xr.hitPos.z);
+        xr.hasHit = true; xr.lostAt = time;
+      }
+    }
+  }
   reticle.visible = game.state === 'idle' && xr.hasHit;
   if (game.state === 'idle' && !hintUntil) {
-    const want = time - xr.lostAt > 2 ? 'Move slowly so it can find a flat surface' : idleHint();
+    const want = xr.noHitTest ? 'Hold the phone about 40 cm above the desk, aim the ring, then tap'
+      : time - xr.lostAt > 2.5 ? 'Move the phone slowly over the desk until a ring appears' : idleHint();
     if (hintEl.textContent !== want) setHint(want, 0);
   }
 
